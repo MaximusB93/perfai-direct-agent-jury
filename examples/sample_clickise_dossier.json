@@ -1,0 +1,92 @@
+{
+  "schema_version": "clickise-jury-dossier-v1",
+  "generated_at": "2026-12-21 11:32 UTC",
+  "niches_covered": 3,
+  "niches_target": 3,
+  "ready_count": 3,
+  "suspended_campaigns_count": 1,
+  "unknown_runs_count": 0,
+  "rolled_back_runs_count": 0,
+  "invariants": {
+    "epk_initial_status": "SUSPENDED",
+    "budget_increase_lock": true,
+    "unknown_no_blind_retries": true,
+    "measurement_suspect_gate": true,
+    "zero_perfai_core_imports": true,
+    "zero_pii_in_report": true
+  },
+  "routing_tiers": [
+    {
+      "tier": "zero_rub",
+      "agents": [
+        "/preset",
+        "/launch",
+        "/dossier"
+      ],
+      "model": "deterministic (0 ₽)"
+    },
+    {
+      "tier": "light",
+      "agents": [
+        "/copy",
+        "/creatives",
+        "/audit"
+      ],
+      "model": "z-ai/glm-5.3-flash"
+    },
+    {
+      "tier": "strong",
+      "agents": [
+        "/semantics",
+        "analytics"
+      ],
+      "model": "deepseek/deepseek-v4-flash"
+    },
+    {
+      "tier": "manual_compat",
+      "agents": [
+        "manual Haiku 5.5"
+      ],
+      "model": "schema-safe fallback"
+    }
+  ],
+  "niches": [
+    {
+      "niche": "services",
+      "niche_label": "Услуги",
+      "name": "КлиматМастер — монтаж сплит-систем",
+      "geo": "Москва и МО",
+      "weekly_budget_rub": 25000.0,
+      "target_cpa_rub": 2200.0,
+      "brief_version": 1,
+      "stage": "preset_ready",
+      "direct_status": "SUSPENDED (план)",
+      "source": "preset"
+    },
+    {
+      "niche": "ecom",
+      "niche_label": "E-com",
+      "name": "СонФорма — ортопедические матрасы",
+      "geo": "Москва, СПб и РФ",
+      "weekly_budget_rub": 30000.0,
+      "target_cpa_rub": 1800.0,
+      "brief_version": 1,
+      "stage": "preset_ready",
+      "direct_status": "SUSPENDED (план)",
+      "source": "preset"
+    },
+    {
+      "niche": "b2b",
+      "niche_label": "B2B",
+      "name": "ПромКомпрессор — винтовые компрессоры",
+      "geo": "Россия (B2B)",
+      "weekly_budget_rub": 70000.0,
+      "target_cpa_rub": 6500.0,
+      "brief_version": 1,
+      "stage": "preset_ready",
+      "direct_status": "SUSPENDED (план)",
+      "source": "preset"
+    }
+  ],
+  "epk_runs_count": 1
+}

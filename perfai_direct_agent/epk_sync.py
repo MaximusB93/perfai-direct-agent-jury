@@ -1,0 +1,507 @@
+"""Idempotent EPK Direct API v501 SUSPENDED-only sync planner with rollback and UNKNOWN safety."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import urlsplit
+
+from .ports import DirectWritePort
+
+_PLACEHOLDER_HOSTS = frozenset({"example.ru", "example.com", "example.net", "example.org"})
+
+
+def _resolve_region_ids(geo: str) -> list[int]:
+    """Map Russian geo labels to Yandex Direct RegionIds (fallback 225 = Russia)."""
+    low = str(geo or "").lower()
+    regions: list[int] = []
+    if "москв" in low or "мо " in low or low.endswith(" мо"):
+        regions.append(1)
+    if "спб" in low or "санкт-петербург" in low or "питер" in low:
+        regions.append(2)
+    return regions or [225]
+
+
+def _is_placeholder_url(url: str) -> bool:
+    host = (urlsplit(str(url or "")).hostname or "").rstrip(".").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host in _PLACEHOLDER_HOSTS
+
+
+def compute_epk_idempotency_key(
+    *,
+    account_id: str,
+    brief_hash: str,
+    campaigns: list[dict[str, Any]],
+) -> str:
+    """Compute a deterministic SHA-256[:24] idempotency key for an EPK v501 sync plan."""
+    canonical = json.dumps(
+        {
+            "account_id": str(account_id or ""),
+            "brief_hash": str(brief_hash or ""),
+            "campaigns": [
+                {
+                    "name": c.get("name"),
+                    "network": c.get("network") or c.get("type"),
+                    "groups": len(c.get("ad_groups") or []),
+                }
+                for c in campaigns
+                if isinstance(c, dict)
+            ],
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
+
+
+def build_epk_v501_plan(
+    *,
+    account_id: str,
+    project_name: str,
+    landing_url: str,
+    brief_version: int,
+    brief_hash: str,
+    semantics: dict[str, Any] | None,
+    copy_payload: dict[str, Any] | None,
+    weekly_budget: float,
+    target_cpa: float,
+    current_weekly_budget: float | None = None,
+    metrika_counter_id: str = "",
+    metrika_goal_ids: list[str] | None = None,
+    geo: str = "Россия",
+    start_date: str | None = None,
+) -> dict[str, Any]:
+    """Build a read-only, SUSPENDED-only Yandex Direct API v501 upload plan with rollback."""
+    campaigns = list((semantics or {}).get("campaigns") or [])
+    ads = list((copy_payload or {}).get("ads") or [])
+    goals = [str(g) for g in (metrika_goal_ids or []) if str(g).strip()]
+    counter_ids = [int(metrika_counter_id)] if str(metrika_counter_id).isdigit() else []
+    region_ids = _resolve_region_ids(geo)
+    effective_start_date = start_date or datetime.now(UTC).strftime("%Y-%m-%d")
+    goal_id_int = int(goals[0]) if goals and goals[0].isdigit() else None
+    blockers: list[dict[str, str]] = []
+
+    if not landing_url or _is_placeholder_url(landing_url):
+        blockers.append({
+            "code": "PLACEHOLDER_OR_MISSING_URL",
+            "message": "Укажите реальную посадочную страницу (не example.ru) перед выгрузкой в Директ.",
+        })
+    if weekly_budget <= 0:
+        blockers.append({
+            "code": "INVALID_WEEKLY_BUDGET",
+            "message": "Недельный бюджет должен быть больше 0 ₽.",
+        })
+
+    budget_lock_triggered = False
+    if current_weekly_budget is not None and weekly_budget > current_weekly_budget:
+        budget_lock_triggered = True
+        blockers.append({
+            "code": "BUDGET_INCREASE_LOCKED",
+            "message": (
+                f"Автоматическое увеличение бюджета заблокировано "
+                f"({weekly_budget:.0f} ₽ > {current_weekly_budget:.0f} ₽). Подтвердите вручную."
+            ),
+        })
+
+    if not campaigns:
+        blockers.append({"code": "MISSING_CAMPAIGNS", "message": "Нет структуры ЕПК-кампаний для выгрузки."})
+    if not ads:
+        blockers.append({"code": "MISSING_ADS", "message": "Нет валидных объявлений 56/30/81 для выгрузки."})
+
+    idempotency_key = compute_epk_idempotency_key(
+        account_id=account_id,
+        brief_hash=brief_hash,
+        campaigns=campaigns,
+    )
+    weekly_micros = int(round(max(0.0, float(weekly_budget)) * 1_000_000))
+    cpa_micros = int(round(max(0.0, float(target_cpa)) * 1_000_000))
+
+    campaigns_add: list[dict[str, Any]] = []
+    adgroups_add: list[dict[str, Any]] = []
+    keywords_add: list[dict[str, Any]] = []
+    ads_add: list[dict[str, Any]] = []
+
+    per_campaign_micros = weekly_micros // max(1, len(campaigns))
+    for c_idx, camp in enumerate(campaigns, start=1):
+        cname = str(camp.get("name") or f"{project_name} · ЕПК {c_idx}")[:255]
+        net_raw = str(camp.get("network") or camp.get("type") or "search").lower()
+        is_rsya = "rsya" in net_raw or "network" in net_raw or "рся" in net_raw
+        avg_cpa_cfg: dict[str, Any] = {
+            "AverageCpa": cpa_micros,
+            "WeeklySpendLimit": per_campaign_micros,
+        }
+        if goal_id_int is not None:
+            avg_cpa_cfg["GoalId"] = goal_id_int
+        campaigns_add.append({
+            "ClientRef": f"cmp_{c_idx}",
+            "Name": cname,
+            "StartDate": effective_start_date,
+            "Status": "SUSPENDED",
+            "UnifiedCampaign": {
+                "CounterIds": {"Items": counter_ids},
+                "BiddingStrategy": {
+                    "Search": {
+                        "BiddingStrategyType": "SERVING_OFF" if is_rsya else "AVERAGE_CPA",
+                        **({} if is_rsya else {"AverageCpa": dict(avg_cpa_cfg)}),
+                    },
+                    "Network": {
+                        "BiddingStrategyType": "AVERAGE_CPA" if is_rsya else "SERVING_OFF",
+                        **({"AverageCpa": dict(avg_cpa_cfg)} if is_rsya else {}),
+                    },
+                },
+            },
+        })
+        for g_idx, grp in enumerate(camp.get("ad_groups") or [], start=1):
+            gref = f"grp_{c_idx}_{g_idx}"
+            adgroups_add.append({
+                "ClientRef": gref,
+                "CampaignRef": f"cmp_{c_idx}",
+                "Name": str(grp.get("name") or f"Группа {g_idx}")[:255],
+                "RegionIds": list(region_ids),
+                "UnifiedAdGroup": {"OfferRetargeting": "NO"},
+                "NegativeKeywords": {"Items": [str(n).lstrip("-") for n in (grp.get("negative_keywords") or [])[:50]]},
+            })
+            for kw in (grp.get("keywords") or [])[:100]:
+                phrase = kw.get("phrase") if isinstance(kw, dict) else str(kw)
+                if phrase.strip():
+                    keywords_add.append({"AdGroupRef": gref, "Keyword": phrase.strip()})
+            for ad in ads[:4]:
+                text_ad: dict[str, Any] = {
+                    "Title": str(ad.get("title1") or "")[:56],
+                    "Text": str(ad.get("body") or "")[:81],
+                    "Href": landing_url or "https://example.ru",
+                    "Mobile": "NO",
+                }
+                title2 = str(ad.get("title2") or "").strip()[:30]
+                if title2:
+                    text_ad["Title2"] = title2
+                ads_add.append({
+                    "AdGroupRef": gref,
+                    "Status": "SUSPENDED",
+                    "TextAd": text_ad,
+                })
+
+    rollback_plan = {
+        "before": {
+            "account_id": account_id,
+            "weekly_budget_rub": current_weekly_budget,
+            "campaign_count_to_create": 0,
+        },
+        "after_expected": {
+            "account_id": account_id,
+            "campaign_status": "SUSPENDED",
+            "weekly_budget_rub": round(float(weekly_budget), 2),
+            "campaign_count_to_create": len(campaigns_add),
+        },
+        "rollback_steps": [
+            {
+                "order": 1,
+                "tool": "campaigns_suspend",
+                "target": "created_campaign_ids",
+                "description": "Гарантированно приостановить все созданные кампании.",
+            },
+            {
+                "order": 2,
+                "tool": "campaigns_delete",
+                "target": "created_campaign_ids",
+                "description": "Удалить черновые кампании v501, созданные этим планом (1-click rollback).",
+            },
+        ],
+    }
+
+    now_ts = int(time.time())
+    return {
+        "api_version": "v501",
+        "mode": "dry_run_plan_only",
+        "initial_status": "SUSPENDED",
+        "idempotency_key": idempotency_key,
+        "account_id": account_id,
+        "project_name": project_name,
+        "brief_version": int(brief_version),
+        "brief_hash": brief_hash,
+        "budget_lock_triggered": budget_lock_triggered,
+        "blockers": blockers,
+        "payloads": {
+            "campaigns_add": campaigns_add,
+            "adgroups_add": adgroups_add,
+            "keywords_add": keywords_add,
+            "ads_add": ads_add,
+        },
+        "summary_counts": {
+            "campaigns": len(campaigns_add),
+            "ad_groups": len(adgroups_add),
+            "keywords": len(keywords_add),
+            "ads": len(ads_add),
+        },
+        "rollback_plan": rollback_plan,
+        "manual_action_log": [
+            {
+                "ts": now_ts,
+                "action": "epk_v501_plan_built",
+                "status": "blocked" if blockers else "ready_for_approval",
+                "idempotency_key": idempotency_key,
+                "note": f"SUSPENDED-only plan v{brief_version}: {len(campaigns_add)} camp / {len(adgroups_add)} grp / {len(ads_add)} ads",
+            }
+        ],
+    }
+
+
+async def execute_epk_v501_sync(
+    plan: dict[str, Any],
+    writer: DirectWritePort,
+    *,
+    approved_by_owner: bool = False,
+) -> dict[str, Any]:
+    """Execute a pre-approved SUSPENDED-only EPK v501 plan once, preserving UNKNOWN."""
+    now_ts = int(time.time())
+    log = list(plan.get("manual_action_log") or [])
+    key = str(plan.get("idempotency_key") or "")
+
+    if not approved_by_owner:
+        log.append({"ts": now_ts, "action": "epk_v501_sync", "status": "blocked", "note": "missing_owner_approval"})
+        return {
+            "status": "blocked",
+            "reason": "owner_approval_required",
+            "idempotency_key": key,
+            "retried": False,
+            "manual_action_log": log,
+        }
+
+    if plan.get("blockers"):
+        log.append({"ts": now_ts, "action": "epk_v501_sync", "status": "blocked", "note": "plan_has_blockers"})
+        return {
+            "status": "blocked",
+            "reason": "plan_has_blockers",
+            "blockers": plan["blockers"],
+            "idempotency_key": key,
+            "retried": False,
+            "manual_action_log": log,
+        }
+
+    existing = await writer.check_idempotency(key)
+    if existing is not None:
+        log.append({"ts": now_ts, "action": "epk_v501_sync", "status": "idempotent_skip", "idempotency_key": key})
+        return {
+            "status": "idempotent_skip",
+            "idempotency_key": key,
+            "existing_receipt": existing,
+            "retried": False,
+            "manual_action_log": log,
+        }
+
+    try:
+        receipt = await writer.apply_epk_v501_plan(plan)
+    except Exception as exc:
+        # Pre-dispatch validation/permission blocks did NOT touch Direct: re-raise cleanly.
+        if getattr(exc, "pre_dispatch", False):
+            raise
+        # Ambiguous post-dispatch error: preserve UNKNOWN strictly without retrying.
+        log.append({"ts": now_ts, "action": "epk_v501_sync", "status": "UNKNOWN", "note": str(exc)[:160]})
+        return {
+            "status": "UNKNOWN",
+            "requires_reconciliation": True,
+            "retried": False,
+            "idempotency_key": key,
+            "error": str(exc)[:160],
+            "manual_action_log": log,
+        }
+
+    if not isinstance(receipt, dict) or receipt.get("unknown") or str(receipt.get("status") or "").upper() == "UNKNOWN":
+        log.append({"ts": now_ts, "action": "epk_v501_sync", "status": "UNKNOWN", "idempotency_key": key})
+        return {
+            "status": "UNKNOWN",
+            "requires_reconciliation": True,
+            "retried": False,
+            "idempotency_key": key,
+            "receipt": receipt,
+            "manual_action_log": log,
+        }
+
+    receipt_status = str(receipt.get("status") or "")
+    if receipt_status == "failed":
+        log.append({"ts": now_ts, "action": "epk_v501_sync", "status": "failed", "idempotency_key": key})
+        return {
+            "status": "failed",
+            "idempotency_key": key,
+            "error": str(receipt.get("error") or "epk_sync_failed")[:160],
+            "retried": False,
+            "manual_action_log": log,
+        }
+    if receipt_status not in {"applied_suspended", "idempotent_skip", "reconciled_found", ""}:
+        log.append({"ts": now_ts, "action": "epk_v501_sync", "status": "UNKNOWN", "idempotency_key": key})
+        return {
+            "status": "UNKNOWN",
+            "requires_reconciliation": True,
+            "retried": False,
+            "idempotency_key": key,
+            "receipt": receipt,
+            "manual_action_log": log,
+        }
+
+    created_ids = list(receipt.get("created_campaign_ids") or [])
+    rollback_commands = [
+        {"tool": "campaigns_suspend", "ids": created_ids},
+        {"tool": "campaigns_delete", "ids": created_ids},
+    ]
+    log.append({
+        "ts": now_ts,
+        "action": "epk_v501_sync",
+        "status": "applied_suspended",
+        "idempotency_key": key,
+        "created_campaign_ids": created_ids,
+    })
+    return {
+        "status": "applied_suspended",
+        "idempotency_key": key,
+        "created_campaign_ids": created_ids,
+        "before_after": plan.get("rollback_plan"),
+        "rollback_commands": rollback_commands,
+        "retried": False,
+        "manual_action_log": log,
+    }
+
+
+async def reconcile_epk_v501_sync(
+    plan: dict[str, Any],
+    writer: DirectWritePort,
+) -> dict[str, Any]:
+    """Perform a strictly read-only reconciliation for a previous EPK v501 sync."""
+    now_ts = int(time.time())
+    key = str(plan.get("idempotency_key") or "")
+    log = list(plan.get("manual_action_log") or [])
+    try:
+        receipt = await writer.reconcile_epk_plan(plan)
+    except Exception as exc:
+        if getattr(exc, "pre_dispatch", False):
+            raise
+        log.append({"ts": now_ts, "action": "epk_v501_reconcile", "status": "reconcile_error", "note": str(exc)[:160]})
+        return {
+            "status": "reconcile_error",
+            "idempotency_key": key,
+            "matched_campaigns": [],
+            "created_campaign_ids": [],
+            "error": str(exc)[:160],
+            "retried": False,
+            "manual_action_log": log,
+        }
+
+    matched = list((receipt or {}).get("matched_campaigns") or [])
+    name_only = list((receipt or {}).get("name_only_matches") or [])
+    created_ids = [str(c) for c in ((receipt or {}).get("created_campaign_ids") or []) if str(c).strip()]
+    if not created_ids and matched:
+        created_ids = [str(m.get("id")) for m in matched if isinstance(m, dict) and m.get("id") is not None]
+    if isinstance(receipt, dict) and receipt.get("status") in {"reconcile_error", "reconciled_found", "reconciled_absent"}:
+        status = str(receipt["status"])
+    else:
+        status = "reconciled_found" if (matched or created_ids or name_only) else "reconciled_absent"
+    log.append({
+        "ts": now_ts,
+        "action": "epk_v501_reconcile",
+        "status": status,
+        "idempotency_key": key,
+        "created_campaign_ids": created_ids,
+    })
+    return {
+        "status": status,
+        "idempotency_key": key,
+        "matched_campaigns": matched,
+        "name_only_matches": name_only,
+        "created_campaign_ids": created_ids,
+        "error": (receipt or {}).get("error") if isinstance(receipt, dict) else None,
+        "retried": False,
+        "manual_action_log": log,
+    }
+
+
+async def rollback_epk_v501_sync(
+    campaign_ids: list[str],
+    writer: DirectWritePort,
+    *,
+    approved_by_owner: bool = False,
+    idempotency_key: str = "",
+) -> dict[str, Any]:
+    """Suspend and delete draft v501 campaigns once after explicit owner confirmation."""
+    now_ts = int(time.time())
+    clean_ids = [str(cid).strip() for cid in (campaign_ids or []) if str(cid).strip()]
+    log: list[dict[str, Any]] = []
+
+    if not approved_by_owner:
+        log.append({"ts": now_ts, "action": "epk_v501_rollback", "status": "blocked", "note": "missing_owner_approval"})
+        return {
+            "status": "blocked",
+            "reason": "owner_approval_required",
+            "idempotency_key": idempotency_key,
+            "retried": False,
+            "manual_action_log": log,
+        }
+
+    if not clean_ids:
+        log.append({"ts": now_ts, "action": "epk_v501_rollback", "status": "blocked", "note": "missing_campaign_ids"})
+        return {
+            "status": "blocked",
+            "reason": "missing_campaign_ids",
+            "idempotency_key": idempotency_key,
+            "retried": False,
+            "manual_action_log": log,
+        }
+
+    try:
+        receipt = await writer.rollback_campaigns(clean_ids, idempotency_key=idempotency_key)
+    except Exception as exc:
+        if getattr(exc, "pre_dispatch", False):
+            raise
+        log.append({"ts": now_ts, "action": "epk_v501_rollback", "status": "UNKNOWN", "note": str(exc)[:160]})
+        return {
+            "status": "UNKNOWN",
+            "requires_reconciliation": True,
+            "idempotency_key": idempotency_key,
+            "error": str(exc)[:160],
+            "retried": False,
+            "manual_action_log": log,
+        }
+
+    if not isinstance(receipt, dict) or receipt.get("unknown") or str(receipt.get("status") or "").upper() == "UNKNOWN":
+        eff_key = str((receipt or {}).get("idempotency_key") or idempotency_key) if isinstance(receipt, dict) else idempotency_key
+        log.append({"ts": now_ts, "action": "epk_v501_rollback", "status": "UNKNOWN", "idempotency_key": eff_key})
+        return {
+            "status": "UNKNOWN",
+            "requires_reconciliation": True,
+            "idempotency_key": eff_key,
+            "receipt": receipt,
+            "retried": False,
+            "manual_action_log": log,
+        }
+
+    if str(receipt.get("status") or "") == "failed":
+        log.append({"ts": now_ts, "action": "epk_v501_rollback", "status": "failed", "idempotency_key": idempotency_key})
+        return {
+            "status": "failed",
+            "idempotency_key": idempotency_key,
+            "error": str(receipt.get("error") or "rollback_failed")[:160],
+            "retried": False,
+            "manual_action_log": log,
+        }
+
+    deleted_ids = list(receipt.get("deleted_campaign_ids") or clean_ids)
+    suspended_ids = list(receipt.get("suspended_campaign_ids") or clean_ids)
+    log.append({
+        "ts": now_ts,
+        "action": "epk_v501_rollback",
+        "status": "rolled_back",
+        "idempotency_key": idempotency_key,
+        "deleted_campaign_ids": deleted_ids,
+    })
+    return {
+        "status": "rolled_back",
+        "idempotency_key": idempotency_key,
+        "suspended_campaign_ids": suspended_ids,
+        "deleted_campaign_ids": deleted_ids,
+        "retried": False,
+        "manual_action_log": log,
+    }

@@ -1,0 +1,10 @@
+[project]
+name = "perfai-direct-agent"
+version = "0.1.0"
+description = "Standalone Clickise AI-agent core: Protocol ports, smart model tier routing, context router, RAG, and Direct+Metrika audit join."
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
