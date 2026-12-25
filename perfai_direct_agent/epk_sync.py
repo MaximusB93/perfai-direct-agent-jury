@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -12,6 +13,75 @@ from urllib.parse import urlsplit
 from .ports import DirectWritePort
 
 _PLACEHOLDER_HOSTS = frozenset({"example.ru", "example.com", "example.net", "example.org"})
+_RSYA_MARKERS = ("rsya", "network", "рся")
+_RSYA_NAME_MARKERS = ("rsya", "рся")
+_SEARCH_MARKERS = ("search", "поиск")
+_FORBIDDEN_KW_CHARS_RE = re.compile(r"[()\[\]{}:;,/\\|?@#$%^&*=<>~`«»—–·•\"]")
+_KW_TOKEN_RE = re.compile(r"[+!]?[0-9A-Za-zА-Яа-яЁё]+(?:-[0-9A-Za-zА-Яа-яЁё]+)*")
+_KW_CORE_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+(?:-[0-9A-Za-zА-Яа-яЁё]+)*")
+# Yandex Direct API v501 code=7001: max combinatorial/responsive ads per UnifiedAdGroup.
+MAX_COMBINATORIAL_ADS_PER_EPK_GROUP = 3
+
+
+def sanitize_direct_keyword(raw: str) -> str:
+    """Sanitize a keyword phrase for Yandex Direct Keywords.add (max 7 words, <= 4096 chars)."""
+    text = _FORBIDDEN_KW_CHARS_RE.sub(" ", str(raw or ""))
+    text = text.replace(".", " ").replace("'", " ").replace("’", " ")
+    tokens: list[str] = []
+    for part in text.split():
+        # Preserve polarity: never strip leading '-' and turn an inline negative into a positive keyword.
+        if part.startswith("-"):
+            continue
+        if _KW_TOKEN_RE.fullmatch(part):
+            tokens.append(part)
+        else:
+            tokens.extend(_KW_CORE_RE.findall(part))
+    if not tokens:
+        return ""
+    return " ".join(tokens[:7])[:4096].strip()
+
+
+def sanitize_direct_negative(raw: str) -> str:
+    """Sanitize a negative keyword phrase for Yandex Direct (strip leading '-', forbidden punctuation)."""
+    return sanitize_direct_keyword(str(raw or "").lstrip("-").strip())
+
+
+def _resolve_campaign_channel(camp: dict[str, Any]) -> str:
+    """Resolve canonical EPK campaign channel ('rsya' or 'search')."""
+    raw_placements = camp.get("placements")
+    if isinstance(raw_placements, str):
+        pl_tokens = [raw_placements.strip().lower()] if raw_placements.strip() else []
+    elif isinstance(raw_placements, (list, tuple, set)):
+        pl_tokens = [str(p or "").strip().lower() for p in raw_placements if str(p or "").strip()]
+    else:
+        pl_tokens = []
+
+    if pl_tokens:
+        has_search = any(any(m in tok for m in _SEARCH_MARKERS) for tok in pl_tokens)
+        has_rsya = any(any(m in tok for m in _RSYA_MARKERS) for tok in pl_tokens)
+        if has_rsya and not has_search:
+            return "rsya"
+        if has_search:
+            return "search"
+
+    explicit_net = str(camp.get("network") or camp.get("channel") or "").strip().lower()
+    if explicit_net:
+        return "rsya" if any(m in explicit_net for m in _RSYA_MARKERS) else "search"
+
+    ctype = str(camp.get("type") or "").strip().lower()
+    if ctype and ctype != "unified_campaign":
+        if any(m in ctype for m in _RSYA_MARKERS):
+            return "rsya"
+        if any(m in ctype for m in _SEARCH_MARKERS):
+            return "search"
+
+    cname = str(camp.get("name") or "").strip().lower()
+    cid = str(camp.get("id") or "").strip().lower()
+    if any(m in cname or m in cid for m in _SEARCH_MARKERS):
+        return "search"
+    if any(m in cname or m in cid for m in _RSYA_NAME_MARKERS):
+        return "rsya"
+    return "search"
 
 
 def _resolve_region_ids(geo: str) -> list[int]:
@@ -46,7 +116,7 @@ def compute_epk_idempotency_key(
             "campaigns": [
                 {
                     "name": c.get("name"),
-                    "network": c.get("network") or c.get("type"),
+                    "network": _resolve_campaign_channel(c),
                     "groups": len(c.get("ad_groups") or []),
                 }
                 for c in campaigns
@@ -130,8 +200,7 @@ def build_epk_v501_plan(
     per_campaign_micros = weekly_micros // max(1, len(campaigns))
     for c_idx, camp in enumerate(campaigns, start=1):
         cname = str(camp.get("name") or f"{project_name} · ЕПК {c_idx}")[:255]
-        net_raw = str(camp.get("network") or camp.get("type") or "search").lower()
-        is_rsya = "rsya" in net_raw or "network" in net_raw or "рся" in net_raw
+        is_rsya = _resolve_campaign_channel(camp) == "rsya"
         avg_cpa_cfg: dict[str, Any] = {
             "AverageCpa": cpa_micros,
             "WeeklySpendLimit": per_campaign_micros,
@@ -159,19 +228,33 @@ def build_epk_v501_plan(
         })
         for g_idx, grp in enumerate(camp.get("ad_groups") or [], start=1):
             gref = f"grp_{c_idx}_{g_idx}"
+            neg_items: list[str] = []
+            seen_negs: set[str] = set()
+            for raw_neg in grp.get("negative_keywords") or []:
+                clean_neg = sanitize_direct_negative(str(raw_neg or ""))
+                neg_key = clean_neg.lower()
+                if clean_neg and neg_key not in seen_negs:
+                    seen_negs.add(neg_key)
+                    neg_items.append(clean_neg)
+                    if len(neg_items) >= 50:
+                        break
             adgroups_add.append({
                 "ClientRef": gref,
                 "CampaignRef": f"cmp_{c_idx}",
                 "Name": str(grp.get("name") or f"Группа {g_idx}")[:255],
                 "RegionIds": list(region_ids),
                 "UnifiedAdGroup": {"OfferRetargeting": "NO"},
-                "NegativeKeywords": {"Items": [str(n).lstrip("-") for n in (grp.get("negative_keywords") or [])[:50]]},
+                "NegativeKeywords": {"Items": neg_items},
             })
+            seen_kws: set[str] = set()
             for kw in (grp.get("keywords") or [])[:100]:
-                phrase = kw.get("phrase") if isinstance(kw, dict) else str(kw)
-                if phrase.strip():
-                    keywords_add.append({"AdGroupRef": gref, "Keyword": phrase.strip()})
-            for ad in ads[:4]:
+                raw_phrase = kw.get("phrase") if isinstance(kw, dict) else str(kw)
+                phrase = sanitize_direct_keyword(raw_phrase)
+                kw_key = phrase.lower()
+                if phrase and kw_key not in seen_kws:
+                    seen_kws.add(kw_key)
+                    keywords_add.append({"AdGroupRef": gref, "Keyword": phrase})
+            for ad in ads[:MAX_COMBINATORIAL_ADS_PER_EPK_GROUP]:
                 text_ad: dict[str, Any] = {
                     "Title": str(ad.get("title1") or "")[:56],
                     "Text": str(ad.get("body") or "")[:81],

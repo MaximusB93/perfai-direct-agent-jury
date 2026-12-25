@@ -151,6 +151,64 @@ def join_direct_and_metrika_search_terms(
     }
 
 
+def _safe_non_bool_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _extract_metrika_visits(report: dict[str, Any] | None) -> int | None:
+    """Return total observed Metrika visits, or None if the report omits visit counts."""
+    if not isinstance(report, dict):
+        return None
+    evidence = [item for item in (report.get("evidence") or []) if isinstance(item, dict)]
+    if not evidence:
+        return None
+    metric_totals: list[int] = []
+    for item in evidence:
+        metrics = item.get("metrics")
+        if isinstance(metrics, dict) and "visits" in metrics:
+            parsed = _safe_non_bool_int(metrics.get("visits"))
+            if parsed is not None:
+                metric_totals.append(parsed)
+    if metric_totals:
+        return sum(metric_totals)
+    row_totals: list[int] = []
+    for item in evidence:
+        for row in item.get("breakdown") or []:
+            if isinstance(row, dict) and "visits" in row:
+                parsed = _safe_non_bool_int(row.get("visits"))
+                if parsed is not None:
+                    row_totals.append(parsed)
+    if row_totals:
+        return sum(row_totals)
+    return None
+
+
+def _extract_report_clicks(report: dict[str, Any] | None) -> int:
+    """Return total clicks across all rows/metrics of a Direct report (including Search rows)."""
+    if not isinstance(report, dict):
+        return 0
+    evidence = [item for item in (report.get("evidence") or []) if isinstance(item, dict)]
+    metric_total = 0
+    row_total = 0
+    for item in evidence:
+        metrics = item.get("metrics")
+        if isinstance(metrics, dict) and "clicks" in metrics:
+            parsed = _safe_non_bool_int(metrics.get("clicks"))
+            if parsed is not None:
+                metric_total += max(0, parsed)
+        for row in item.get("breakdown") or []:
+            if isinstance(row, dict) and "clicks" in row:
+                parsed = _safe_non_bool_int(row.get("clicks"))
+                if parsed is not None:
+                    row_total += max(0, parsed)
+    return max(metric_total, row_total)
+
+
 def _weighted_avg_time_sec(metrika_placements_report: dict[str, Any] | None) -> float:
     rows, meta = extract_metrika_placements(metrika_placements_report)
     top_avg = (meta.get("metrics") or {}).get("avg_visit_duration_sec")
@@ -171,6 +229,11 @@ def build_tracking_health_input(
     direct_placements: list[dict[str, Any]],
     metrika_placements_report: dict[str, Any] | None,
     metrika_goals_report: dict[str, Any] | None,
+    *,
+    direct_search_queries: list[dict[str, Any]] | None = None,
+    metrika_phrases_report: dict[str, Any] | None = None,
+    direct_placements_report: dict[str, Any] | None = None,
+    direct_search_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble tracking_health input for MEASUREMENT_SUSPECT evaluation."""
     if not isinstance(metrika_goals_report, dict):
@@ -191,8 +254,21 @@ def build_tracking_health_input(
             if isinstance(g, dict):
                 goals_metrics.append(g)
 
-    total_clicks = sum(int(p.get("clicks") or 0) for p in (direct_placements or []))
+    rsya_clicks = sum(int(p.get("clicks") or 0) for p in (direct_placements or []))
+    search_clicks = sum(int(q.get("clicks") or 0) for q in (direct_search_queries or []))
+    all_placement_clicks = _extract_report_clicks(direct_placements_report)
+    all_search_clicks = _extract_report_clicks(direct_search_report)
+    total_clicks = max(rsya_clicks + search_clicks, all_placement_clicks, all_search_clicks)
+
     avg_time_sec = _weighted_avg_time_sec(metrika_placements_report)
+    if avg_time_sec <= 0.0 and metrika_phrases_report is not None:
+        avg_time_sec = _weighted_avg_time_sec(metrika_phrases_report)
+
+    observed_visits = [
+        v for v in (_extract_metrika_visits(metrika_placements_report), _extract_metrika_visits(metrika_phrases_report))
+        if v is not None
+    ]
+    metrika_visits = max(observed_visits) if observed_visits else None
 
     if not goals_metrics:
         return {
@@ -202,6 +278,7 @@ def build_tracking_health_input(
                 "clicks": total_clicks,
                 "conversions": 0,
                 "avg_time_sec": avg_time_sec,
+                "metrika_visits": metrika_visits,
             },
             "goal_name": None,
             "goal_id": None,
@@ -209,6 +286,18 @@ def build_tracking_health_input(
         }
 
     primary = goals_metrics[0]
+    goal_name = str(primary.get("name")) if primary.get("name") else None
+    goal_id = str(primary.get("goal_id")) if primary.get("goal_id") else None
+
+    if total_clicks == 0 and (metrika_visits is None or metrika_visits == 0):
+        return {
+            "verified": False,
+            "payload": None,
+            "goal_name": goal_name,
+            "goal_id": goal_id,
+            "reason": "no_direct_traffic_data",
+        }
+
     if primary.get("ad_reaches") is not None:
         convs = int(primary["ad_reaches"])
     else:
@@ -219,17 +308,21 @@ def build_tracking_health_input(
         curr_cr = float(primary.get("conversion_rate_pct") or 0.0)
     hist_cr = float(primary.get("previous_cr_pct") or 0.0)
 
+    payload: dict[str, Any] = {
+        "status": "OK",
+        "clicks": total_clicks,
+        "conversions": convs,
+        "avg_time_sec": avg_time_sec,
+        "historical_cr_pct": hist_cr,
+        "current_cr_pct": curr_cr,
+    }
+    if metrika_visits is not None:
+        payload["metrika_visits"] = metrika_visits
+
     return {
         "verified": True,
-        "payload": {
-            "status": "OK",
-            "clicks": total_clicks,
-            "conversions": convs,
-            "avg_time_sec": avg_time_sec,
-            "historical_cr_pct": hist_cr,
-            "current_cr_pct": curr_cr,
-        },
-        "goal_name": str(primary.get("name")) if primary.get("name") else None,
-        "goal_id": str(primary.get("goal_id")) if primary.get("goal_id") else None,
+        "payload": payload,
+        "goal_name": goal_name,
+        "goal_id": goal_id,
         "reason": None,
     }

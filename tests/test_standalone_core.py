@@ -130,12 +130,21 @@ def test_creatives_bundle_epk_sync_and_brief_versioning():
         landing_url="https://klimat.test-site.ru",
         brief_version=2,
         brief_hash=ver["brief_hash"],
-        semantics={"campaigns": [{"name": "Поиск", "network": "search", "ad_groups": [{"name": "G1", "keywords": ["к1"]}]}]},
+        semantics={
+            "campaigns": [
+                {"name": "Поиск", "type": "UNIFIED_CAMPAIGN", "placements": ["SEARCH"], "ad_groups": [{"name": "G1", "keywords": ["к1"]}]},
+                {"name": "РСЯ", "type": "UNIFIED_CAMPAIGN", "placements": ["RSYA"], "ad_groups": [{"name": "G2", "keywords": ["к2"]}]},
+            ]
+        },
         copy_payload={"ads": [{"title1": "Заголовок", "title2": "Второй", "body": "Текст объявления для проверки."}]},
         weekly_budget=20000,
         target_cpa=2000,
     )
     assert plan["initial_status"] == "SUSPENDED" and not plan["blockers"]
+    assert plan["payloads"]["campaigns_add"][0]["UnifiedCampaign"]["BiddingStrategy"]["Search"]["BiddingStrategyType"] == "AVERAGE_CPA"
+    assert plan["payloads"]["campaigns_add"][0]["UnifiedCampaign"]["BiddingStrategy"]["Network"] == {"BiddingStrategyType": "SERVING_OFF"}
+    assert plan["payloads"]["campaigns_add"][1]["UnifiedCampaign"]["BiddingStrategy"]["Search"] == {"BiddingStrategyType": "SERVING_OFF"}
+    assert plan["payloads"]["campaigns_add"][1]["UnifiedCampaign"]["BiddingStrategy"]["Network"]["BiddingStrategyType"] == "AVERAGE_CPA"
     writer = MockDirectWrite(mode="ok")
     res1 = asyncio.run(execute_epk_v501_sync(plan, writer, approved_by_owner=True))
     res2 = asyncio.run(execute_epk_v501_sync(plan, writer, approved_by_owner=True))
@@ -144,11 +153,11 @@ def test_creatives_bundle_epk_sync_and_brief_versioning():
     res_unk = asyncio.run(execute_epk_v501_sync(plan, unk_writer, approved_by_owner=True))
     assert res_unk["status"] == "UNKNOWN" and res_unk["retried"] is False
     rec = asyncio.run(reconcile_epk_v501_sync(plan, writer))
-    assert rec["status"] == "reconciled_found" and rec["created_campaign_ids"] == ["cmp_mock_1"]
-    rb_blocked = asyncio.run(rollback_epk_v501_sync(["cmp_mock_1"], writer, approved_by_owner=False))
+    assert rec["status"] == "reconciled_found" and rec["created_campaign_ids"] == ["cmp_mock_1", "cmp_mock_2"]
+    rb_blocked = asyncio.run(rollback_epk_v501_sync(["cmp_mock_1", "cmp_mock_2"], writer, approved_by_owner=False))
     assert rb_blocked["status"] == "blocked"
-    rb_ok = asyncio.run(rollback_epk_v501_sync(["cmp_mock_1"], writer, approved_by_owner=True))
-    assert rb_ok["status"] == "rolled_back" and rb_ok["deleted_campaign_ids"] == ["cmp_mock_1"]
+    rb_ok = asyncio.run(rollback_epk_v501_sync(["cmp_mock_1", "cmp_mock_2"], writer, approved_by_owner=True))
+    assert rb_ok["status"] == "rolled_back" and rb_ok["deleted_campaign_ids"] == ["cmp_mock_1", "cmp_mock_2"]
     dossier = build_3niche_dossier(epk_runs=[res1])
     assert dossier["dossier"]["niches_covered"] == 3 and "Услуги" in dossier["markdown"]
     assert route_task("/dossier").agent_id == "dossier"

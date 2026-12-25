@@ -14,10 +14,9 @@ Clean, zero-dependency core extracted from PerfAI for independent review and loc
 - `perfai_direct_agent/rag.py` — zero-DDL hybrid search over 24 markdown knowledge cards and playbooks (`knowledge_cards/`).
 - `perfai_direct_agent/audit_join.py` — honest Direct + Metrika join and `MEASUREMENT_SUSPECT` tracking health builder.
 - `perfai_direct_agent/mocks.py` — in-memory mock adapters (`MockLLMTransport`, `MockDirectRead`, `MockDirectWrite`, `MockMetrikaRead`, `InMemoryStorage`).
-- `examples/sample_clickise_dossier.md` & `examples/sample_clickise_dossier.json` — zero-PII 3-niche sample dossier generated from `build_3niche_dossier()` with a synthetic `MockDirectWrite` run.
 
 ## Run Tests
 
 ```bash
-python -m pytest -v -p no:cacheprovider
+python -m pytest
 ```

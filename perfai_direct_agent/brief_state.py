@@ -120,6 +120,7 @@ def compute_brief_hash(brief: dict[str, Any]) -> str:
         "geo": str(brief.get("geo") or "").strip(),
         "target_cpa": int(round(float(brief.get("target_cpa") or 0))),
         "weekly_budget": int(round(float(brief.get("weekly_budget") or 0))),
+        "metrika_goal_ids": [str(x).strip() for x in (brief.get("metrika_goal_ids") or []) if str(x).strip()],
         "offers": [str(x).strip() for x in (brief.get("offers") or [])],
         "verified_facts": [str(x).strip() for x in (brief.get("verified_facts") or [])],
         "forbidden_claims": [str(x).strip() for x in (brief.get("forbidden_claims") or [])],
