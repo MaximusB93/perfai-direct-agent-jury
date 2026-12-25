@@ -106,12 +106,39 @@ def _contains_forbidden(text: str, forbidden_claims: list[str] | tuple[str, ...]
     return False
 
 
+_GEO_DANGLING_TOKENS = frozenset({"жк", "ул", "пр", "пр-т", "д", "к", "стр", "р-н", "м", "г", "пос", "с", "и", "в", "на", "по", "у"})
+
+
 def _truncate_words(text: str, max_chars: int) -> str:
     clean = " ".join(str(text or "").split())
     if len(clean) <= max_chars:
         return clean
     sliced = clean[:max_chars].rsplit(" ", 1)[0].strip(" ,.;:-—–")
     return sliced or clean[:max_chars].strip()
+
+
+def _format_geo_badge(geo: str, max_chars: int = 22) -> str:
+    """Extract clean city/region segment for top banner badge without mid-phrase cuts like ', ЖК'."""
+    raw = " ".join(str(geo or "").split()).strip(" ,.;:-—–·")
+    if not raw:
+        return ""
+    segments = [seg.strip(" ,.;:-—–·") for seg in re.split(r"[,;(/]+", raw) if seg.strip(" ,.;:-—–·")]
+    if not segments:
+        return ""
+    chosen = segments[0]
+    if len(chosen) <= max_chars:
+        return chosen
+    words = chosen.split()
+    acc: list[str] = []
+    for w in words:
+        cand = " ".join([*acc, w])
+        if len(cand) <= max_chars:
+            acc.append(w)
+        else:
+            break
+    while acc and acc[-1].strip(".,;:-—–").lower() in _GEO_DANGLING_TOKENS:
+        acc.pop()
+    return " ".join(acc).strip(" ,.;:-—–·")
 
 
 def sanitize_creative_text(
@@ -186,8 +213,8 @@ def render_banner_svg(
     muted_fg = "#CBD5E1" if fg == "#FFFFFF" else "#334155"
 
     kicker = _truncate_words(brand, 28) or "PerfAI"
-    geo_clean = _truncate_words(geo, 24)
-    badge_text = f"{kicker} · {geo_clean}" if geo_clean and len(f"{kicker} · {geo_clean}") <= 36 else kicker
+    geo_clean = _format_geo_badge(geo, 22)
+    badge_text = f"{kicker} · {geo_clean}" if geo_clean and len(f"{kicker} · {geo_clean}") <= 38 else kicker
     head_clean = _truncate_words(headline, 54) or "Специальное предложение"
     sub_clean = _truncate_words(subline, 64)
     cta_clean = _truncate_words(cta, 26) or "Рассчитать цену"
@@ -398,7 +425,7 @@ def generate_creative_bundle(
     clean_sub = sanitize_creative_text(subline, forbidden_claims, max_chars=64, fallback="Официальный договор и гарантия")
     clean_fact = sanitize_creative_text(proof_fact, forbidden_claims, max_chars=52, fallback="Работаем по договору")
     clean_cta = sanitize_creative_text(cta, forbidden_claims, max_chars=26, fallback="Рассчитать цену")
-    clean_geo = sanitize_creative_text(geo, forbidden_claims, max_chars=24, fallback="") if geo else ""
+    clean_geo = _format_geo_badge(sanitize_creative_text(geo, forbidden_claims, max_chars=48, fallback=""), 22) if geo else ""
 
     banners = [
         render_banner_svg(
