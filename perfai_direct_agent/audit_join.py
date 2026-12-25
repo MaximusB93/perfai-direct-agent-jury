@@ -240,10 +240,20 @@ def build_tracking_health_input(
         return {"verified": False, "payload": None, "goal_name": None, "goal_id": None, "reason": "metrika_unavailable"}
     evidence = [item for item in (metrika_goals_report.get("evidence") or []) if isinstance(item, dict)]
     if not evidence:
-        return {"verified": False, "payload": None, "goal_name": None, "goal_id": None, "reason": "metrika_unavailable"}
+        rep_reason = str(metrika_goals_report.get("state") or "").strip() or "metrika_unavailable"
+        return {"verified": False, "payload": None, "goal_name": None, "goal_id": None, "reason": rep_reason}
 
+    ev_reasons = list(
+        dict.fromkeys(
+            str(item.get("reason") or "").strip()
+            for item in evidence
+            if str(item.get("reason") or "").strip()
+        )
+    )
     has_goals_key = any("goals_metrics" in item and isinstance(item["goals_metrics"], list) for item in evidence)
     if not has_goals_key:
+        if ev_reasons:
+            return {"verified": False, "payload": None, "goal_name": None, "goal_id": None, "reason": ev_reasons[0]}
         if any(item.get("complete") is False for item in evidence):
             return {"verified": False, "payload": None, "goal_name": None, "goal_id": None, "reason": "goals_incomplete"}
         return {"verified": False, "payload": None, "goal_name": None, "goal_id": None, "reason": "goals_missing"}

@@ -192,41 +192,63 @@ def render_banner_svg(
     sub_clean = _truncate_words(subline, 64)
     cta_clean = _truncate_words(cta, 26) or "Рассчитать цену"
 
-    # Keep the text plate height strictly <= 22.5% of total canvas area (preflight cap: 24.5%).
+    # Keep plate + top-left badge combined text area strictly <= 24.5% of canvas area.
     pad_x = int(width * 0.06)
-    plate_h = int(height * (0.215 if ratio != "16:9" else 0.22))
+    badge_h = 44
+    badge_w = min(width - 2 * pad_x, max(180, len(badge_text) * 14 + 44))
+    badge_y = int(height * 0.06)
+    badge_area_pct = (badge_w * badge_h) / float(width * height) * 100.0
+    max_plate_pct = max(14.0, 24.2 - badge_area_pct)
+    plate_pct_target = min(19.5 if ratio != "16:9" else 19.0, max_plate_pct)
+    plate_h = int(height * (plate_pct_target / 100.0))
     plate_y = height - plate_h
-    text_area_pct = round((plate_h / height) * 100.0, 1)
+    text_area_pct = round(((plate_h * width) + (badge_w * badge_h)) / float(width * height) * 100.0, 1)
 
     if ratio == "16:9":
-        head_size, sub_size, cta_size = 34, 19, 20
-        wrap_width = 36
+        head_size, sub_size, cta_size = 32, 18, 20
+        wrap_width = 38
     elif ratio == "3:4":
-        head_size, sub_size, cta_size = 44, 24, 24
-        wrap_width = 24
+        head_size, sub_size, cta_size = 40, 22, 24
+        wrap_width = 25
     else:
-        head_size, sub_size, cta_size = 42, 23, 24
-        wrap_width = 26
+        head_size, sub_size, cta_size = 38, 21, 24
+        wrap_width = 27
 
-    head_lines = textwrap.wrap(head_clean, width=wrap_width, break_long_words=True)[:2]
-    head_svg_lines = []
-    line_y_start = plate_y + int(plate_h * (0.34 if len(head_lines) == 1 else 0.29))
-    for i, line in enumerate(head_lines):
-        head_svg_lines.append(
-            f'<text x="{pad_x}" y="{line_y_start + i * int(head_size * 1.15)}" '
-            f'font-family="system-ui,-apple-system,Segoe UI,Arial,sans-serif" '
-            f'font-size="{head_size}" font-weight="700" fill="{fg}">{_xml_text(line)}</text>'
-        )
-
-    sub_y = line_y_start + (len(head_lines) - 1) * int(head_size * 1.15) + int(sub_size * 1.55)
     cta_w = min(int(width * 0.36), max(220, len(cta_clean) * int(cta_size * 0.72) + 54))
     cta_h = int(cta_size * 2.35)
     cta_x = width - pad_x - cta_w
     cta_y = plate_y + (plate_h - cta_h) // 2
 
-    badge_h = 44
-    badge_w = min(width - 2 * pad_x, max(180, len(badge_text) * 14 + 44))
-    badge_y = int(height * 0.06)
+    max_text_px = max(200, cta_x - pad_x - 24)
+    head_wrap_est = max(wrap_width, int(max_text_px / max(1.0, head_size * 0.56)))
+    raw_head_lines = textwrap.wrap(head_clean, width=head_wrap_est, break_long_words=True)
+    if len(raw_head_lines) > 2:
+        head_size = max(24, int(head_size * 0.84))
+        head_wrap_est = max(wrap_width + 4, int(max_text_px / max(1.0, head_size * 0.56)))
+        raw_head_lines = textwrap.wrap(head_clean, width=head_wrap_est, break_long_words=True)
+    head_lines = raw_head_lines[:2]
+    if len(raw_head_lines) > 2 and head_lines:
+        head_lines[-1] = _truncate_words(head_lines[-1], max(6, head_wrap_est - 2)) + "…"
+
+    head_svg_lines = []
+    line_y_start = plate_y + int(plate_h * (0.31 if len(head_lines) == 1 else 0.25))
+    for i, line in enumerate(head_lines):
+        head_svg_lines.append(
+            f'<text x="{pad_x}" y="{line_y_start + i * int(head_size * 1.12)}" '
+            f'font-family="system-ui,-apple-system,Segoe UI,Arial,sans-serif" '
+            f'font-size="{head_size}" font-weight="700" fill="{fg}">{_xml_text(line)}</text>'
+        )
+
+    sub_y_start = line_y_start + (len(head_lines) - 1) * int(head_size * 1.12) + int(sub_size * 1.4)
+    sub_wrap_chars = max(18, int(max_text_px / max(1.0, sub_size * 0.58)))
+    raw_sub_lines = textwrap.wrap(sub_clean, width=sub_wrap_chars, break_long_words=True) if sub_clean else []
+    if len(raw_sub_lines) > 2:
+        sub_size = max(15, int(sub_size * 0.86))
+        sub_wrap_chars = max(20, int(max_text_px / max(1.0, sub_size * 0.58)))
+        raw_sub_lines = textwrap.wrap(sub_clean, width=sub_wrap_chars, break_long_words=True)
+    sub_lines = raw_sub_lines[:2]
+    if len(raw_sub_lines) > 2 and sub_lines:
+        sub_lines[-1] = _truncate_words(sub_lines[-1], max(8, sub_wrap_chars - 2)) + "…"
 
     grad_id = f"bg_{ratio.replace(':', '_')}"
     accent_circle_r = int(min(width, height) * 0.34)
@@ -234,13 +256,12 @@ def render_banner_svg(
     center_x = int(width * 0.76)
     center_y = int(height * 0.36)
 
-    sub_svg = ""
-    if sub_clean:
-        sub_svg = (
-            f'<text x="{pad_x}" y="{sub_y}" '
-            f'font-family="system-ui,-apple-system,Segoe UI,Arial,sans-serif" '
-            f'font-size="{sub_size}" font-weight="500" fill="{muted_fg}">{_xml_text(sub_clean)}</text>'
-        )
+    sub_svg = "".join(
+        f'<text x="{pad_x}" y="{sub_y_start + i * int(sub_size * 1.18)}" '
+        f'font-family="system-ui,-apple-system,Segoe UI,Arial,sans-serif" '
+        f'font-size="{sub_size}" font-weight="500" fill="{muted_fg}">{_xml_text(line)}</text>'
+        for i, line in enumerate(sub_lines)
+    )
 
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '

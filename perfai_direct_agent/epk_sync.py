@@ -24,7 +24,7 @@ MAX_COMBINATORIAL_ADS_PER_EPK_GROUP = 3
 
 
 def sanitize_direct_keyword(raw: str) -> str:
-    """Sanitize a keyword phrase for Yandex Direct Keywords.add (max 7 words, <= 4096 chars)."""
+    """Sanitize a keyword phrase for Yandex Direct Keywords.add (max 7 words, <= 35 chars/word, <= 4096 chars)."""
     text = _FORBIDDEN_KW_CHARS_RE.sub(" ", str(raw or ""))
     text = text.replace(".", " ").replace("'", " ").replace("’", " ")
     tokens: list[str] = []
@@ -32,10 +32,11 @@ def sanitize_direct_keyword(raw: str) -> str:
         # Preserve polarity: never strip leading '-' and turn an inline negative into a positive keyword.
         if part.startswith("-"):
             continue
-        if _KW_TOKEN_RE.fullmatch(part):
-            tokens.append(part)
-        else:
-            tokens.extend(_KW_CORE_RE.findall(part))
+        candidates = [part] if _KW_TOKEN_RE.fullmatch(part) else _KW_CORE_RE.findall(part)
+        for cand in candidates:
+            core = cand.lstrip("+!")
+            if 0 < len(core) <= 35:
+                tokens.append(cand)
     if not tokens:
         return ""
     return " ".join(tokens[:7])[:4096].strip()
@@ -196,7 +197,9 @@ def build_epk_v501_plan(
     adgroups_add: list[dict[str, Any]] = []
     keywords_add: list[dict[str, Any]] = []
     ads_add: list[dict[str, Any]] = []
+    warnings: list[dict[str, str]] = []
 
+    is_local_geo = region_ids != [225]
     per_campaign_micros = weekly_micros // max(1, len(campaigns))
     for c_idx, camp in enumerate(campaigns, start=1):
         cname = str(camp.get("name") or f"{project_name} · ЕПК {c_idx}")[:255]
@@ -207,13 +210,33 @@ def build_epk_v501_plan(
         }
         if goal_id_int is not None:
             avg_cpa_cfg["GoalId"] = goal_id_int
-        campaigns_add.append({
+
+        camp_negs: list[str] = []
+        seen_camp_negs: set[str] = set()
+        for raw_neg in camp.get("negative_keywords") or []:
+            clean_neg = sanitize_direct_negative(str(raw_neg or ""))
+            neg_key = clean_neg.lower()
+            if clean_neg and neg_key not in seen_camp_negs:
+                seen_camp_negs.add(neg_key)
+                camp_negs.append(clean_neg)
+                if len(camp_negs) >= 200:
+                    break
+
+        camp_settings = [
+            {"Option": "ENABLE_SITE_MONITORING", "Value": "YES"},
+            {"Option": "ALTERNATIVE_TEXTS_ENABLED", "Value": "NO"},
+        ]
+        if is_local_geo:
+            camp_settings.append({"Option": "ENABLE_AREA_OF_INTEREST_TARGETING", "Value": "NO"})
+
+        camp_entry: dict[str, Any] = {
             "ClientRef": f"cmp_{c_idx}",
             "Name": cname,
             "StartDate": effective_start_date,
             "Status": "SUSPENDED",
             "UnifiedCampaign": {
                 "CounterIds": {"Items": counter_ids},
+                "Settings": camp_settings,
                 "BiddingStrategy": {
                     "Search": {
                         "BiddingStrategyType": "SERVING_OFF" if is_rsya else "AVERAGE_CPA",
@@ -225,9 +248,38 @@ def build_epk_v501_plan(
                     },
                 },
             },
-        })
+        }
+        if camp_negs:
+            camp_entry["NegativeKeywords"] = {"Items": camp_negs}
+        campaigns_add.append(camp_entry)
+
         for g_idx, grp in enumerate(camp.get("ad_groups") or [], start=1):
             gref = f"grp_{c_idx}_{g_idx}"
+            gname = str(grp.get("name") or f"Группа {g_idx}")[:255]
+            seen_kws: set[str] = set()
+            grp_keywords: list[dict[str, str]] = []
+            for kw in (grp.get("keywords") or [])[:100]:
+                raw_phrase = kw.get("phrase") if isinstance(kw, dict) else str(kw)
+                phrase = sanitize_direct_keyword(raw_phrase)
+                kw_key = phrase.lower()
+                if phrase and kw_key not in seen_kws:
+                    seen_kws.add(kw_key)
+                    grp_keywords.append({"AdGroupRef": gref, "Keyword": phrase})
+
+            has_retargeting = bool(
+                grp.get("retargeting_list_id")
+                or grp.get("audience_targets")
+            )
+            if not grp_keywords and not has_retargeting:
+                warnings.append({
+                    "code": "EMPTY_AD_GROUP_SKIPPED",
+                    "message": (
+                        f"Группа «{gname}» пропущена: нет ключевых фраз и не привязано условие ретаргетинга "
+                        "(TODO: задайте RetargetingListId в Директе перед запуском)."
+                    ),
+                })
+                continue
+
             neg_items: list[str] = []
             seen_negs: set[str] = set()
             for raw_neg in grp.get("negative_keywords") or []:
@@ -241,19 +293,12 @@ def build_epk_v501_plan(
             adgroups_add.append({
                 "ClientRef": gref,
                 "CampaignRef": f"cmp_{c_idx}",
-                "Name": str(grp.get("name") or f"Группа {g_idx}")[:255],
+                "Name": gname,
                 "RegionIds": list(region_ids),
                 "UnifiedAdGroup": {"OfferRetargeting": "NO"},
                 "NegativeKeywords": {"Items": neg_items},
             })
-            seen_kws: set[str] = set()
-            for kw in (grp.get("keywords") or [])[:100]:
-                raw_phrase = kw.get("phrase") if isinstance(kw, dict) else str(kw)
-                phrase = sanitize_direct_keyword(raw_phrase)
-                kw_key = phrase.lower()
-                if phrase and kw_key not in seen_kws:
-                    seen_kws.add(kw_key)
-                    keywords_add.append({"AdGroupRef": gref, "Keyword": phrase})
+            keywords_add.extend(grp_keywords)
             for ad in ads[:MAX_COMBINATORIAL_ADS_PER_EPK_GROUP]:
                 text_ad: dict[str, Any] = {
                     "Title": str(ad.get("title1") or "")[:56],
@@ -310,6 +355,7 @@ def build_epk_v501_plan(
         "brief_hash": brief_hash,
         "budget_lock_triggered": budget_lock_triggered,
         "blockers": blockers,
+        "warnings": warnings,
         "payloads": {
             "campaigns_add": campaigns_add,
             "adgroups_add": adgroups_add,

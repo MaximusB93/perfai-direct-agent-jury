@@ -182,3 +182,87 @@ def test_rag_cards_and_audit_join():
         {"evidence": [{"goals_metrics": [{"goal_id": "1", "name": "Лид", "reaches": 0, "conversion_rate_pct": 0.0}]}]},
     )
     assert health["verified"] is True and health["payload"]["avg_time_sec"] == 55.0
+
+
+def test_top5_standalone_enhancements():
+    from perfai_direct_agent.epk_sync import sanitize_direct_keyword
+    from perfai_direct_agent.creatives import render_banner_svg
+
+    # 35-char per-word limit in Direct keyword sanitization
+    assert sanitize_direct_keyword("а" * 40) == ""
+    assert sanitize_direct_keyword("купить " + "б" * 40) == "купить"
+    assert len(sanitize_direct_keyword("в" * 35)) == 35
+
+    # Empty retargeting group skipped + campaign NegativeKeywords & safe Settings
+    plan = build_epk_v501_plan(
+        account_id="acc-2",
+        project_name="Demo",
+        landing_url="https://demo-real.ru/",
+        brief_version=1,
+        brief_hash="h2",
+        semantics={
+            "campaigns": [
+                {
+                    "name": "ЕПК Поиск | Demo",
+                    "placements": ["SEARCH"],
+                    "negative_keywords": ["бесплатно", "скачать"],
+                    "ad_groups": [{"name": "G1", "keywords": ["купить товар"]}],
+                },
+                {
+                    "name": "ЕПК РСЯ | Demo",
+                    "placements": ["RSYA"],
+                    "ad_groups": [
+                        {"name": "Broad", "keywords": ["товар"]},
+                        {"name": "Retargeting", "intent": "retargeting"},
+                    ],
+                },
+            ]
+        },
+        copy_payload={"ads": [{"title1": "Заголовок", "title2": "Подзаголовок", "body": "Описание товара для теста."}]},
+        weekly_budget=25000,
+        target_cpa=2000,
+        geo="Москва",
+    )
+    assert any(w["code"] == "EMPTY_AD_GROUP_SKIPPED" for w in plan["warnings"])
+    assert plan["payloads"]["campaigns_add"][0]["NegativeKeywords"]["Items"] == ["бесплатно", "скачать"]
+    opts = {s["Option"]: s["Value"] for s in plan["payloads"]["campaigns_add"][0]["UnifiedCampaign"]["Settings"]}
+    assert opts["ALTERNATIVE_TEXTS_ENABLED"] == "NO"
+    assert opts["ENABLE_AREA_OF_INTEREST_TARGETING"] == "NO"
+    assert opts["ENABLE_SITE_MONITORING"] == "YES"
+    assert len(plan["payloads"]["adgroups_add"]) == 2
+
+    # Real error reason surfaced instead of generic metrika_unavailable
+    th = build_tracking_health_input(
+        [{"clicks": 40}],
+        None,
+        {"state": "partial", "evidence": [{"reason": "provider_rate_limited", "complete": False}]},
+    )
+    assert th["verified"] is False and th["reason"] == "provider_rate_limited"
+
+    # RAG guidance preserves bullets/tables beyond 1 line
+    kb_dir = Path(__file__).resolve().parents[1] / "perfai_direct_agent" / "knowledge_cards"
+    rag = retrieve_agent_rag(FileKnowledgeBase(kb_dir), agent_id="audit", niche="services", query="антифрод РСЯ", limit=2)
+    assert any(len(entry["guidance"]) > 230 for entry in rag["prompt_block"])
+
+    # Creative badge counted inside <=24.5% safe-zone + subline wraps cleanly
+    for ratio in ("1:1", "16:9", "3:4"):
+        b = render_banner_svg(
+            ratio=ratio,
+            brand="NEIRY",
+            headline="Умный носимый гаджет для сна и концентрации внимания",
+            subline="Длинный подзаголовок для проверки переноса текста до кнопки CTA",
+            cta="Заказать",
+        )
+        assert b["text_area_pct"] <= 24.5
+
+    # Dossier aggregates real 3-project entries + epk_runs
+    res = build_3niche_dossier(
+        entries=[
+            {"niche": "services", "name": "Грин Флоу Парк", "geo": "СПб", "weekly_budget": 100000, "target_cpa": 2000},
+            {"niche": "ecom", "name": "Нейри", "geo": "РФ", "weekly_budget": 50000, "target_cpa": 3000},
+            {"niche": "b2b", "name": "Аврора", "geo": "РФ", "weekly_budget": 80000, "target_cpa": 5000},
+        ],
+        epk_runs=[{"status": "applied_suspended", "created_campaign_ids": ["1", "2"]}],
+    )
+    assert res["dossier"]["suspended_campaigns_count"] == 2
+    assert {r["name"] for r in res["dossier"]["niches"]} == {"Грин Флоу Парк", "Нейри", "Аврора"}

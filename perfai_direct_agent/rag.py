@@ -94,12 +94,36 @@ def _parse_frontmatter(raw: str, fallback_id: str) -> tuple[dict[str, Any], str]
     return meta, body
 
 
+def _build_body_guidance(body: str, max_chars: int = 800) -> str:
+    """Keep substantive bullets, numbered items, and compact table rows instead of only the first prose line."""
+    lines: list[str] = []
+    for raw_line in (body or "").splitlines():
+        clean = raw_line.strip()
+        if not clean:
+            continue
+        if clean.startswith("#"):
+            heading = clean.lstrip("#").strip()
+            if heading:
+                lines.append(heading)
+            continue
+        if re.fullmatch(r"[\s|:-]+", clean):
+            continue
+        if clean.startswith("|") and clean.endswith("|"):
+            cells = [c.strip() for c in clean.strip("|").split("|") if c.strip()]
+            if cells:
+                lines.append(" — ".join(cells))
+            continue
+        lines.append(clean)
+    joined = " ; ".join(lines)
+    return joined[:max_chars].strip()
+
+
 def _first_meaningful_line(body: str) -> str:
     for line in body.splitlines():
         clean = line.strip().lstrip("#").strip()
         if clean and not clean.startswith(("-", "*", "|")) and len(clean) > 20:
             return clean[:220]
-    return body[:220].replace("\n", " ").strip()
+    return _build_body_guidance(body, 220)
 
 
 def _tokenize(text: str) -> list[str]:
@@ -267,7 +291,10 @@ def retrieve_agent_rag(
             "id": str(hit.get("id") or ""),
             "title": str(hit.get("title") or ""),
             "summary": _clean_guidance(hit.get("summary") or "", 220),
-            "guidance": _clean_guidance(hit.get("summary") or hit.get("body") or "", 280),
+            "guidance": _clean_guidance(
+                _build_body_guidance(str(hit.get("body") or ""), 800) or str(hit.get("summary") or ""),
+                800,
+            ),
             "score": float(hit.get("score") or 0.0),
         })
         if len(cards) >= limit:
@@ -283,7 +310,10 @@ def retrieve_agent_rag(
                     "id": str(hit["id"]),
                     "title": str(hit.get("title") or ""),
                     "summary": _clean_guidance(hit.get("summary") or "", 220),
-                    "guidance": _clean_guidance(hit.get("summary") or hit.get("body") or "", 280),
+                    "guidance": _clean_guidance(
+                        _build_body_guidance(str(hit.get("body") or ""), 800) or str(hit.get("summary") or ""),
+                        800,
+                    ),
                     "score": float(hit.get("score") or 1.0),
                 }
                 cards = [restricted_card, *cards[: max(0, limit - 1)]]
@@ -302,7 +332,7 @@ def retrieve_agent_rag(
             "guidance": c["guidance"],
         }
         entry_len = len(entry["id"]) + len(entry["title"]) + len(entry["guidance"])
-        if total_chars + entry_len > 1100:
+        if prompt_block and total_chars + entry_len > 2400:
             break
         prompt_block.append(entry)
         total_chars += entry_len
@@ -320,13 +350,17 @@ def retrieve_agent_rag(
         pb_id = str(playbook["id"])
         pb_title = _clean_guidance(playbook.get("title") or pb_id, 64)
         pb_summary = _clean_guidance(playbook.get("summary") or "", 160)
+        pb_guidance = _clean_guidance(
+            _build_body_guidance(str(playbook.get("body") or ""), 500) or pb_summary,
+            500,
+        )
         if pb_id not in card_ids:
             card_ids.append(pb_id)
-        if total_chars + len(pb_summary) <= 1200:
+        if total_chars + len(pb_guidance) <= 2900:
             prompt_block.append({
                 "id": pb_id,
                 "title": pb_title,
-                "guidance": pb_summary,
+                "guidance": pb_guidance,
             })
         source_notes.append({
             "label": f"Плейбук · {pb_title}",
