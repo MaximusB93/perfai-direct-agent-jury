@@ -227,8 +227,9 @@ def test_top5_standalone_enhancements():
     assert plan["payloads"]["campaigns_add"][0]["NegativeKeywords"]["Items"] == ["бесплатно", "скачать"]
     opts = {s["Option"]: s["Value"] for s in plan["payloads"]["campaigns_add"][0]["UnifiedCampaign"]["Settings"]}
     assert opts["ALTERNATIVE_TEXTS_ENABLED"] == "NO"
-    assert opts["ENABLE_AREA_OF_INTEREST_TARGETING"] == "NO"
+    assert "ENABLE_AREA_OF_INTEREST_TARGETING" not in opts
     assert opts["ENABLE_SITE_MONITORING"] == "YES"
+    assert any(w["code"] == "LOCAL_GEO_MANUAL_CHECK" for w in plan["warnings"])
     assert len(plan["payloads"]["adgroups_add"]) == 2
 
     # Real error reason surfaced instead of generic metrika_unavailable

@@ -227,7 +227,13 @@ def build_epk_v501_plan(
             {"Option": "ALTERNATIVE_TEXTS_ENABLED", "Value": "NO"},
         ]
         if is_local_geo:
-            camp_settings.append({"Option": "ENABLE_AREA_OF_INTEREST_TARGETING", "Value": "NO"})
+            warnings.append({
+                "code": "LOCAL_GEO_MANUAL_CHECK",
+                "message": (
+                    f"Для кампании «{cname}» задано локальное гео — проверьте геотаргетинг вручную в интерфейсе Директа "
+                    "(опция ENABLE_AREA_OF_INTEREST_TARGETING удалена из API v5/v501)."
+                ),
+            })
 
         camp_entry: dict[str, Any] = {
             "ClientRef": f"cmp_{c_idx}",
