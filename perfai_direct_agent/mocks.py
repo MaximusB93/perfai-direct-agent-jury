@@ -59,6 +59,8 @@ class MockDirectWrite:
         self._receipts: dict[str, dict[str, Any]] = {}
         self.applied_plans: list[dict[str, Any]] = []
         self.rolled_back_ids: list[str] = []
+        self.resumed_ids: list[str] = []
+        self.suspended_ids: list[str] = []
 
     async def check_idempotency(self, idempotency_key: str) -> dict[str, Any] | None:
         return self._receipts.get(idempotency_key)
@@ -104,6 +106,30 @@ class MockDirectWrite:
             "idempotency_key": idempotency_key,
             "suspended_campaign_ids": clean,
             "deleted_campaign_ids": clean,
+        }
+
+    async def resume_campaigns(self, campaign_ids: list[str], *, idempotency_key: str = "") -> dict[str, Any]:
+        if self.mode == "unknown":
+            return {"status": "UNKNOWN", "unknown": True, "reason": "simulated_resume_timeout"}
+        clean = [str(cid) for cid in campaign_ids if str(cid).strip()]
+        self.resumed_ids.extend(clean)
+        return {
+            "status": "resumed",
+            "idempotency_key": idempotency_key,
+            "created_campaign_ids": clean,
+            "campaign_status": "ACTIVE",
+        }
+
+    async def suspend_campaigns(self, campaign_ids: list[str], *, idempotency_key: str = "") -> dict[str, Any]:
+        if self.mode == "unknown":
+            return {"status": "UNKNOWN", "unknown": True, "reason": "simulated_suspend_timeout"}
+        clean = [str(cid) for cid in campaign_ids if str(cid).strip()]
+        self.suspended_ids.extend(clean)
+        return {
+            "status": "suspended",
+            "idempotency_key": idempotency_key,
+            "created_campaign_ids": clean,
+            "campaign_status": "SUSPENDED",
         }
 
 

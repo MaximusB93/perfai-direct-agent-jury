@@ -160,6 +160,13 @@ def test_creatives_bundle_epk_sync_and_brief_versioning():
     assert rb_ok["status"] == "rolled_back" and rb_ok["deleted_campaign_ids"] == ["cmp_mock_1", "cmp_mock_2"]
     dossier = build_3niche_dossier(epk_runs=[res1])
     assert dossier["dossier"]["niches_covered"] == 3 and "Услуги" in dossier["markdown"]
+    assert dossier["dossier"]["cost_summary"]["total_cost_rub"] == "0"
+    assert dossier["dossier"]["efficiency_summary"]["manual_actions_total"] == 1
+    assert dossier["dossier"]["efficiency_summary"]["estimated_minutes_saved"] == 45
+    assert dossier["dossier"]["efficiency_summary"]["is_estimate"] is True
+    empty_dossier = build_3niche_dossier()
+    assert empty_dossier["dossier"]["efficiency_summary"]["estimated_minutes_saved"] == 0
+    assert empty_dossier["dossier"]["efficiency_summary"]["manual_actions_total"] == 0
     assert route_task("/dossier").agent_id == "dossier"
 
 
@@ -185,8 +192,8 @@ def test_rag_cards_and_audit_join():
 
 
 def test_top5_standalone_enhancements():
-    from perfai_direct_agent.epk_sync import sanitize_direct_keyword
     from perfai_direct_agent.creatives import render_banner_svg
+    from perfai_direct_agent.epk_sync import sanitize_direct_keyword
 
     # 35-char per-word limit in Direct keyword sanitization
     assert sanitize_direct_keyword("а" * 40) == ""
@@ -249,21 +256,21 @@ def test_top5_standalone_enhancements():
     for ratio in ("1:1", "16:9", "3:4"):
         b = render_banner_svg(
             ratio=ratio,
-            brand="NEIRY",
+            brand="DEMO",
             headline="Умный носимый гаджет для сна и концентрации внимания",
             subline="Длинный подзаголовок для проверки переноса текста до кнопки CTA",
             cta="Заказать",
         )
         assert b["text_area_pct"] <= 24.5
 
-    # Dossier aggregates real 3-project entries + epk_runs
+    # Dossier aggregates real 3-project entries + epk_runs + cost & manual actions
     res = build_3niche_dossier(
         entries=[
-            {"niche": "services", "name": "Грин Флоу Парк", "geo": "СПб", "weekly_budget": 100000, "target_cpa": 2000},
-            {"niche": "ecom", "name": "Нейри", "geo": "РФ", "weekly_budget": 50000, "target_cpa": 3000},
-            {"niche": "b2b", "name": "Аврора", "geo": "РФ", "weekly_budget": 80000, "target_cpa": 5000},
+            {"niche": "services", "name": "Проект Услуги", "geo": "СПб", "weekly_budget": 100000, "target_cpa": 2000},
+            {"niche": "ecom", "name": "Проект E-com", "geo": "РФ", "weekly_budget": 50000, "target_cpa": 3000},
+            {"niche": "b2b", "name": "Проект B2B", "geo": "РФ", "weekly_budget": 80000, "target_cpa": 5000},
         ],
         epk_runs=[{"status": "applied_suspended", "created_campaign_ids": ["1", "2"]}],
     )
     assert res["dossier"]["suspended_campaigns_count"] == 2
-    assert {r["name"] for r in res["dossier"]["niches"]} == {"Грин Флоу Парк", "Нейри", "Аврора"}
+    assert {r["name"] for r in res["dossier"]["niches"]} == {"Проект Услуги", "Проект E-com", "Проект B2B"}

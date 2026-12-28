@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .ports import KnowledgeBasePort
+from .senior_prompts import get_senior_rag_entry
 
 EMBED_DIM = 256
 _TOKEN_RE = re.compile(r"[a-zа-яё0-9]+", re.I)
@@ -365,6 +366,16 @@ def retrieve_agent_rag(
         source_notes.append({
             "label": f"Плейбук · {pb_title}",
             "message": f"[{pb_id}] {pb_summary}",
+        })
+
+    senior_entry = get_senior_rag_entry(agent_id)
+    if senior_entry.get("id"):
+        if senior_entry["id"] not in card_ids:
+            card_ids.append(senior_entry["id"])
+        prompt_block.append(senior_entry)
+        source_notes.append({
+            "label": f"Методика · {senior_entry['title']}",
+            "message": f"[{senior_entry['id']}] {senior_entry['guidance'][:160]}",
         })
 
     return {

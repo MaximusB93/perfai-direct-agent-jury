@@ -7,7 +7,16 @@ from dataclasses import dataclass
 from typing import Any
 
 _SLASH_RE = re.compile(
-    r"^\s*/(launch|copy|semantics|creatives|preset|audit|dossier|analytics)(?:\s+|$)",
+    r"^\s*/(campaign|launch|copy|semantics|creatives|preset|audit|dossier|analytics)(?:\s+|$)",
+    re.IGNORECASE,
+)
+
+_CAMPAIGN_PIPELINE_RE = re.compile(
+    r"(?:созда(?:й|ть)\s+(?:нов\w*\s+)?рекламн\w*\s+кампани\w*"
+    r"|собери\s+(?:полн\w*\s+)?кампани\w*\s+под\s+ключ"
+    r"|пайплайн\w*\s+кампани\w*"
+    r"|пересобер\w*\s+устаревш\w*\s+артефакт\w*"
+    r"|полн\w*\s+цикл\s+(?:создан\w*|сборк\w*)\s+кампани\w*)",
     re.IGNORECASE,
 )
 
@@ -134,6 +143,8 @@ def route_task(question: str, history: list[dict[str, Any]] | None = None) -> Ro
     raw = str(question or "").strip()
     if slash := _SLASH_RE.match(raw):
         agent_id = slash.group(1).lower()
+        if agent_id == "campaign":
+            agent_id = "campaign_pipeline"
         rest = raw[slash.end():].strip()
         return RouteDecision(
             agent_id=agent_id,
@@ -148,6 +159,8 @@ def route_task(question: str, history: list[dict[str, Any]] | None = None) -> Ro
         return RouteDecision("dossier", "intent:clickise_jury_dossier", False, normalized, False)
     if _PRESET_RE.search(normalized):
         return RouteDecision("preset", "intent:niche_preset_builder", False, normalized, False)
+    if _CAMPAIGN_PIPELINE_RE.search(normalized):
+        return RouteDecision("campaign_pipeline", "intent:campaign_pipeline_1click", False, normalized, False)
     if _LAUNCH_RE.search(normalized):
         return RouteDecision("launch", "intent:launch_preflight_or_export", False, normalized, False)
     if _CREATIVES_RE.search(normalized):

@@ -54,6 +54,14 @@ class DirectWritePort(Protocol):
         """Suspend and delete draft campaigns created by a plan once without retries."""
         ...
 
+    async def resume_campaigns(self, campaign_ids: list[str], *, idempotency_key: str = "") -> dict[str, Any]:
+        """Resume campaigns created by a plan once without retries."""
+        ...
+
+    async def suspend_campaigns(self, campaign_ids: list[str], *, idempotency_key: str = "") -> dict[str, Any]:
+        """Suspend campaigns created by a plan (without deleting) once without retries."""
+        ...
+
 
 @runtime_checkable
 class MetrikaReadPort(Protocol):
