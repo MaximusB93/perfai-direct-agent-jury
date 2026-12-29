@@ -193,6 +193,9 @@ def _xml_text(value: str) -> str:
     return xml_escape(str(value))
 
 
+_SAFE_BG_DATA_URL_RE = re.compile(r"^data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$")
+
+
 def render_banner_svg(
     *,
     ratio: str,
@@ -202,6 +205,7 @@ def render_banner_svg(
     cta: str,
     brand_colors: list[str] | tuple[str, ...] | None = None,
     geo: str = "",
+    background_image_data_url: str | None = None,
 ) -> dict[str, Any]:
     """Render one clean, XML-escaped, zero-script SVG banner at exact Yandex Direct dimensions."""
     if ratio not in CREATIVE_FORMATS:
@@ -278,10 +282,6 @@ def render_banner_svg(
         sub_lines[-1] = _truncate_words(sub_lines[-1], max(8, sub_wrap_chars - 2)) + "…"
 
     grad_id = f"bg_{ratio.replace(':', '_')}"
-    accent_circle_r = int(min(width, height) * 0.34)
-    ring_r = int(min(width, height) * 0.44)
-    center_x = int(width * 0.76)
-    center_y = int(height * 0.36)
 
     sub_svg = "".join(
         f'<text x="{pad_x}" y="{sub_y_start + i * int(sub_size * 1.18)}" '
@@ -290,21 +290,56 @@ def render_banner_svg(
         for i, line in enumerate(sub_lines)
     )
 
+    valid_bg_url = (
+        background_image_data_url.strip()
+        if isinstance(background_image_data_url, str) and _SAFE_BG_DATA_URL_RE.fullmatch(background_image_data_url.strip())
+        else None
+    )
+    if valid_bg_url:
+        bg_layer = (
+            f'<image href="{_xml_attr(valid_bg_url)}" x="0" y="0" width="{width}" height="{height}" '
+            f'preserveAspectRatio="xMidYMid slice"/>'
+            f'<rect width="{width}" height="{height}" fill="url(#{grad_id}_scrim)"/>'
+        )
+    else:
+        bg_layer = (
+            f'<rect width="{width}" height="{height}" fill="url(#{grad_id})"/>'
+            f'<rect width="{width}" height="{height}" fill="url(#{grad_id}_grid)"/>'
+            f'<polygon points="0,{int(height * 0.58)} {width},{int(height * 0.08)} {width},{plate_y} 0,{plate_y}" '
+            f'fill="#FFFFFF" fill-opacity="0.05"/>'
+            f'<rect x="{int(width * 0.62)}" y="{int(height * 0.08)}" width="{int(width * 0.34)}" height="{int(height * 0.56)}" '
+            f'rx="28" fill="url(#{grad_id}_glow)" stroke="{accent}" stroke-opacity="0.28" stroke-width="2"/>'
+            f'<line x1="{pad_x}" y1="{int(height * 0.24)}" x2="{int(width * 0.48)}" y2="{int(height * 0.24)}" '
+            f'stroke="{accent}" stroke-opacity="0.45" stroke-width="3"/>'
+        )
+
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img" aria-label="{_xml_attr(kicker + ": " + head_clean)}">'
-        f'<defs><linearGradient id="{grad_id}" x1="0%" y1="0%" x2="100%" y2="100%">'
+        f'<defs>'
+        f'<linearGradient id="{grad_id}" x1="0%" y1="0%" x2="100%" y2="100%">'
         f'<stop offset="0%" stop-color="{primary}"/>'
+        f'<stop offset="55%" stop-color="{dark}"/>'
         f'<stop offset="100%" stop-color="{dark}"/>'
-        f'</linearGradient></defs>'
-        f'<rect width="{width}" height="{height}" fill="url(#{grad_id})"/>'
-        f'<circle cx="{center_x}" cy="{center_y}" r="{accent_circle_r}" fill="{accent}" fill-opacity="0.18"/>'
-        f'<circle cx="{center_x}" cy="{center_y}" r="{ring_r}" fill="none" stroke="{accent}" stroke-opacity="0.28" stroke-width="3"/>'
-        f'<circle cx="{int(width * 0.16)}" cy="{int(height * 0.42)}" r="{int(min(width, height) * 0.12)}" fill="#FFFFFF" fill-opacity="0.08"/>'
-        f'<rect x="{pad_x}" y="{badge_y}" width="{badge_w}" height="{badge_h}" rx="22" fill="#FFFFFF" fill-opacity="0.16"/>'
+        f'</linearGradient>'
+        f'<linearGradient id="{grad_id}_glow" x1="15%" y1="0%" x2="85%" y2="100%">'
+        f'<stop offset="0%" stop-color="{accent}" stop-opacity="0.34"/>'
+        f'<stop offset="100%" stop-color="{accent}" stop-opacity="0.04"/>'
+        f'</linearGradient>'
+        f'<linearGradient id="{grad_id}_scrim" x1="0%" y1="0%" x2="0%" y2="100%">'
+        f'<stop offset="0%" stop-color="#0F172A" stop-opacity="0.35"/>'
+        f'<stop offset="50%" stop-color="#0F172A" stop-opacity="0.05"/>'
+        f'<stop offset="100%" stop-color="{dark}" stop-opacity="0.65"/>'
+        f'</linearGradient>'
+        f'<pattern id="{grad_id}_grid" width="48" height="48" patternUnits="userSpaceOnUse" patternTransform="rotate(25)">'
+        f'<line x1="0" y1="0" x2="0" y2="48" stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1"/>'
+        f'</pattern>'
+        f'</defs>'
+        f'{bg_layer}'
+        f'<rect x="{pad_x}" y="{badge_y}" width="{badge_w}" height="{badge_h}" rx="22" fill="#0F172A" fill-opacity="0.46" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1"/>'
         f'<text x="{pad_x + 22}" y="{badge_y + 29}" font-family="system-ui,-apple-system,Segoe UI,Arial,sans-serif" '
         f'font-size="20" font-weight="600" fill="#FFFFFF">{_xml_text(badge_text)}</text>'
-        f'<rect x="0" y="{plate_y}" width="{width}" height="{plate_h}" fill="{dark}" fill-opacity="0.94"/>'
+        f'<rect x="0" y="{plate_y}" width="{width}" height="{plate_h}" fill="{dark}" fill-opacity="0.95"/>'
         f'<rect x="0" y="{plate_y}" width="{width}" height="4" fill="{accent}"/>'
         f'{"".join(head_svg_lines)}'
         f'{sub_svg}'
@@ -382,7 +417,7 @@ def build_video_storyboard(
 
     return {
         "duration_sec": clamped,
-        "recommended_spec": "MP4 H.264, 5–10 сек, mute_safe=True (крупные субтитры, без опоры на звук)",
+        "recommended_spec": "MP4 H.264, 5–10 сек, без звука (крупные субтитры, без опоры на аудио)",
         "aspect_ratios": ["9:16", "16:9", "1:1"],
         "mute_safe": True,
         "scenes": scenes,
@@ -392,7 +427,7 @@ def build_video_storyboard(
 def format_video_script_txt(video_script: dict[str, Any]) -> str:
     """Format storyboard dictionary as a human-readable UTF-8 script artifact."""
     lines = [
-        f"Видеосценарий РСЯ ({video_script.get('duration_sec', 8)} сек, mute_safe=True)",
+        f"Видеосценарий РСЯ ({video_script.get('duration_sec', 8)} сек, без звука)",
         f"Форматы: {', '.join(video_script.get('aspect_ratios') or ['9:16', '16:9', '1:1'])}",
         f"Техтребования: {video_script.get('recommended_spec', '')}",
         "",
@@ -418,6 +453,7 @@ def generate_creative_bundle(
     geo: str = "",
     duration_sec: int = 8,
     scenes_override: list[dict[str, Any]] | None = None,
+    background_image_data_url: str | None = None,
 ) -> dict[str, Any]:
     """Generate all 3 SVG banners (1:1, 16:9, 3:4), preflight briefs, and 8s video storyboard."""
     clean_brand = sanitize_creative_text(brand, forbidden_claims, max_chars=28, fallback="PerfAI")
@@ -436,6 +472,7 @@ def generate_creative_bundle(
             cta=clean_cta,
             brand_colors=brand_colors,
             geo=clean_geo,
+            background_image_data_url=background_image_data_url,
         )
         for ratio in ("1:1", "16:9", "3:4")
     ]
@@ -454,7 +491,7 @@ def generate_creative_bundle(
             "filename": b["filename"],
             "visual_direction": (
                 f"Векторный SVG-макет ({b['ratio']}) с палитрой {', '.join(b['palette'][:2])}, "
-                f"плашка текста {b['text_area_pct']}% (лимит 24.5%). Готов к экспорту в PNG для adimages_add."
+                f"плашка текста {b['text_area_pct']}% (лимит 24.5%). Готов к экспорту в PNG для загрузки изображений в Директ."
             ),
         }
         for b in banners

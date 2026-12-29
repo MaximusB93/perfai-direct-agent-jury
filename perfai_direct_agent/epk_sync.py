@@ -140,6 +140,59 @@ def compute_epk_idempotency_key(
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
 
 
+def clean_sitelink_text(raw: Any, max_len: int) -> str:
+    """Strip Direct-forbidden sitelink punctuation, collapse whitespace, and trim to max_len."""
+    cleaned = re.sub(r"[!?\[\]]+", "", str(raw or ""))
+    return " ".join(cleaned.split())[:max_len].rstrip()
+
+
+def normalize_sitelink_href_key(href: str) -> str:
+    """Build a canonical URL comparison key for Direct API v501 sitelink deduplication."""
+    parts = urlsplit(str(href or "").strip())
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").rstrip(".").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None and not default_port:
+        netloc = f"{netloc}:{port}"
+    path = parts.path or "/"
+    query = f"?{parts.query}" if parts.query else ""
+    fragment = f"#{parts.fragment}" if parts.fragment else ""
+    return f"{scheme}://{netloc}{path}{query}{fragment}"
+
+
+def allocate_unique_sitelink_href(
+    base_href: str,
+    seen_hrefs: set[str],
+    *,
+    start_index: int = 1,
+    force_fragment: bool = False,
+) -> str | None:
+    """Return a unique sitelink href (<= 1024 chars), disambiguating collisions via #fl-N."""
+    clean_href = str(base_href or "").strip()
+    if not clean_href:
+        return None
+    if not force_fragment and len(clean_href) <= 1024:
+        key = normalize_sitelink_href_key(clean_href)
+        if key not in seen_hrefs:
+            return clean_href
+    base_no_frag = clean_href.split("#", 1)[0]
+    if not base_no_frag:
+        return None
+    start = max(1, start_index)
+    for idx in range(start, start + 32):
+        candidate = f"{base_no_frag}#fl-{idx}"
+        if len(candidate) > 1024:
+            return None
+        if normalize_sitelink_href_key(candidate) not in seen_hrefs:
+            return candidate
+    return None
+
+
 def _extract_sitelinks_payload(
     ads: list[dict[str, Any]],
     landing_url: str,
@@ -150,6 +203,8 @@ def _extract_sitelinks_payload(
     base_url = str(landing_url).strip()
     base_no_frag = base_url.split("#", 1)[0]
     seen_titles: set[str] = set()
+    seen_hrefs: set[str] = set()
+    seen_descs: set[str] = set()
     items: list[dict[str, str]] = []
     for ad in ads:
         if not isinstance(ad, dict):
@@ -157,15 +212,15 @@ def _extract_sitelinks_payload(
         for fl in ad.get("fastlinks") or []:
             if not isinstance(fl, dict):
                 continue
-            raw_title = re.sub(r"[!?\[\]]+", "", str(fl.get("title") or ""))
-            title = " ".join(raw_title.split())[:30]
+            title = clean_sitelink_text(fl.get("title"), 30)
             if not title:
                 continue
-            key = title.lower()
-            if key in seen_titles:
+            title_key = title.lower()
+            if title_key in seen_titles:
                 continue
-            seen_titles.add(key)
             href = str(fl.get("href") or fl.get("url") or "").strip()
+            if len(href) > 1024:
+                continue
             parts = urlsplit(href) if href else None
             href_valid = bool(
                 parts
@@ -173,12 +228,23 @@ def _extract_sitelinks_payload(
                 and parts.hostname
                 and not _is_placeholder_url(href)
             )
-            if not href_valid:
-                href = f"{base_no_frag}#fl-{len(items) + 1}"
-            entry: dict[str, str] = {"Title": title, "Href": href[:1024]}
-            desc = " ".join(str(fl.get("description") or "").split())[:60]
+            unique_href = allocate_unique_sitelink_href(
+                href if href_valid else base_no_frag,
+                seen_hrefs,
+                start_index=len(items) + 1,
+                force_fragment=not href_valid,
+            )
+            if not unique_href:
+                continue
+            seen_titles.add(title_key)
+            seen_hrefs.add(normalize_sitelink_href_key(unique_href))
+            entry: dict[str, str] = {"Title": title, "Href": unique_href}
+            desc = clean_sitelink_text(fl.get("description"), 60)
             if desc:
-                entry["Description"] = desc
+                desc_key = desc.lower()
+                if desc_key not in seen_descs:
+                    seen_descs.add(desc_key)
+                    entry["Description"] = desc
             items.append(entry)
             if len(items) >= 4:
                 return items

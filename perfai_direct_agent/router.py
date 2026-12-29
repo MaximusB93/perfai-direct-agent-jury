@@ -40,9 +40,38 @@ _LAUNCH_RE = re.compile(
 )
 
 _CREATIVES_RE = re.compile(
-    r"(?:креатив\w*|баннер\w*|визуал\w*|видеоскрипт\w*|видеосценари\w*|сториборд\w*"
+    r"(?:креатив\w*|баннер\w*|визуал\w*|картинк\w*|изображен\w*|иллюстрац\w*|постер\w*"
+    r"|видеоскрипт\w*|видеосценари\w*|сториборд\w*|видеоролик\w*"
     r"|1\s*:\s*1.*16\s*:\s*9"
-    r"|обложк\w*\s+для\s+рся)",
+    r"|обложк\w*\s+для\s+рся"
+    r"|(?:сдела|сгенерир|созда|нарису|подготов|придума|передела|перегенерир)\w*"
+    r".*(?:картинк|изображен|фото(?:графи\w*)?|иллюстрац|постер|макет|визуал|баннер|креатив|видео|ролик))",
+    re.IGNORECASE,
+)
+
+_METRIC_QUESTION_RE = re.compile(
+    r"(?:\bctr\b|\bcpa\b|\bcpc\b|\bcpm\b|\broi\b|\bromi\b|конверси\w*|клик\w*|показ\w*|расход\w*|статистик\w*|эффективност\w*)",
+    re.IGNORECASE,
+)
+
+_CREATION_VERB_RE = re.compile(
+    r"(?:сдела|сгенерир|созда|нарису|подготов|придума|передела|перегенерир|обнови|напиш|состав|собер|подбер)\w*",
+    re.IGNORECASE,
+)
+
+_NON_FOLLOWUP_META_RE = re.compile(
+    r"(?:^(?:привет|здравствуй\w*|добрый\s+(?:день|вечер|утро)|как\s+дела|спасибо|благодарю|помоги\w*|что\s+ты\s+умеешь|кто\s+ты)\b"
+    r"|как(?:ие|ой)\s+(?:поля|данные|источники|подключения)"
+    r"|в\s+профиле\s+проекта"
+    r"|назван\w*\s+компани)",
+    re.IGNORECASE,
+)
+
+_SMALLTALK_RE = re.compile(
+    r"^\s*(?:привет\w*|здравствуй\w*|добры(?:й|е)\s+(?:день|вечер|утро)|доброе\s+утро|хай|салют|"
+    r"как\s+(?:дела|ты)|вс[её]\s+(?:ок|отлично|хорошо|супер)|спасибо\w*|благодарю\w*|понятно|ясно|отлично|супер|класс|ок|окей|"
+    r"что\s+ты\s+умеешь|кто\s+ты|помоги(?:\s+пожалуйста)?|с\s+чего\s+начать)"
+    r"(?:[\s,!?.—–-]+(?:как\s+дела|вс[её]\s+(?:ок|отлично|хорошо|супер)|ты\s+тут|на\s+связи|большое|огромное|коллега|друг|пожалуйста|отлично|супер|понятно))*[\s!?.]*$",
     re.IGNORECASE,
 )
 
@@ -99,6 +128,9 @@ _FOLLOWUP_RE = re.compile(
     r"|без\s+(?:скид|восклиц|капс|воды)"
     r"|с\s+уч[её]том|на\s+основе|по\s+этим\s+же"
     r"|жёстч|жестч|мягче"
+    r"|ярч|темн\w*|светл\w*|контраст\w*|спокойн\w*|строж|сочн\w*|заметн\w*|красив\w*|современн\w*|минимал\w*|премиал\w*"
+    r"|\b(?:цвет|тон|фон|стил|формат|размер|вертикал|горизонтал|квадрат)\w*"
+    r"|^(?:это|у\s+нас|мы\s+|наш[аеи]?\s+|ниша|продукт|услуг|компани|бренд|цел[ье]|аудитори|гео|город|бюджет|цен[ауы]|оффер)\b"
     r"|под\s+(?:b2b|в2в|москв|питер|спб|рся|поиск)"
     r"|а\s+если)",
     re.IGNORECASE,
@@ -138,6 +170,32 @@ def _last_specialist_agent(history: list[dict[str, Any]] | None) -> str | None:
     return None
 
 
+def _clarification_origin(history: list[dict[str, Any]] | None) -> tuple[str, str] | None:
+    """If the last turn asked for clarification, resolve the original specialist intent."""
+    if not history:
+        return None
+    last = history[-1]
+    if not isinstance(last, dict):
+        return None
+    res = last.get("result")
+    if not isinstance(res, dict) or res.get("kind") != "clarification":
+        return None
+    orig_msg = " ".join(str(last.get("message") or "").split())
+    if not orig_msg:
+        return None
+    for agent_id, pattern in (
+        ("campaign_pipeline", _CAMPAIGN_PIPELINE_RE),
+        ("audit", _AUDIT_RE),
+        ("launch", _LAUNCH_RE),
+        ("creatives", _CREATIVES_RE),
+        ("copy", _COPY_RE),
+        ("semantics", _SEMANTICS_RE),
+    ):
+        if pattern.search(orig_msg):
+            return agent_id, orig_msg
+    return None
+
+
 def route_task(question: str, history: list[dict[str, Any]] | None = None) -> RouteDecision:
     """Route a user message deterministically to one specialist agent or default analytics."""
     raw = str(question or "").strip()
@@ -163,18 +221,42 @@ def route_task(question: str, history: list[dict[str, Any]] | None = None) -> Ro
         return RouteDecision("campaign_pipeline", "intent:campaign_pipeline_1click", False, normalized, False)
     if _LAUNCH_RE.search(normalized):
         return RouteDecision("launch", "intent:launch_preflight_or_export", False, normalized, False)
-    if _CREATIVES_RE.search(normalized):
-        return RouteDecision("creatives", "intent:creatives_and_video", False, normalized, False)
+    if _AUDIT_RE.search(normalized):
+        return RouteDecision("audit", "intent:antifraud_audit", False, normalized, False)
     if _COPY_RE.search(normalized):
+        if (_ANALYTICS_RESET_RE.search(normalized) or _METRIC_QUESTION_RE.search(normalized)) and not _CREATION_VERB_RE.search(normalized):
+            return RouteDecision("analytics", "intent:analytics_reporting", False, normalized, False)
         return RouteDecision("copy", "intent:direct_ad_copy_56_30_81", False, normalized, False)
     if _SEMANTICS_RE.search(normalized):
         return RouteDecision("semantics", "intent:epk_semantics_and_negatives", False, normalized, False)
-    if _AUDIT_RE.search(normalized):
-        return RouteDecision("audit", "intent:antifraud_audit", False, normalized, False)
+    if _ANALYTICS_RESET_RE.search(normalized) and not _CREATION_VERB_RE.search(normalized):
+        return RouteDecision("analytics", "intent:analytics_reporting", False, normalized, False)
+    if _CREATIVES_RE.search(normalized):
+        if _METRIC_QUESTION_RE.search(normalized) and not _CREATION_VERB_RE.search(normalized):
+            return RouteDecision("analytics", "intent:analytics_reporting", False, normalized, False)
+        return RouteDecision("creatives", "intent:creatives_and_video", False, normalized, False)
     if _ANALYTICS_RESET_RE.search(normalized):
         return RouteDecision("analytics", "intent:analytics_reporting", False, normalized, False)
+    if len(normalized) <= 120 and _SMALLTALK_RE.match(normalized):
+        return RouteDecision("smalltalk", "regex:smalltalk", False, normalized, False)
 
-    if len(normalized) <= 180 and _FOLLOWUP_RE.search(normalized):
+    clarif_origin = _clarification_origin(history)
+    if (
+        clarif_origin is not None
+        and len(normalized) <= 220
+        and not _NON_FOLLOWUP_META_RE.search(normalized)
+        and not (normalized.endswith("?") and not _FOLLOWUP_RE.search(normalized))
+    ):
+        origin_agent, _origin_msg = clarif_origin
+        return RouteDecision(
+            agent_id=origin_agent,
+            reason=f"clarification_reply:{origin_agent}",
+            explicit_command=False,
+            cleaned_message=normalized,
+            follow_up=True,
+        )
+
+    if len(normalized) <= 180 and _FOLLOWUP_RE.search(normalized) and not _NON_FOLLOWUP_META_RE.search(normalized):
         last_agent = _last_specialist_agent(history)
         if last_agent in _SPECIALIST_AGENTS:
             return RouteDecision(
