@@ -1,12 +1,79 @@
 {
   "schema_version": "clickise-jury-dossier-v1",
-  "generated_at": "2026-12-21 11:32 UTC",
+  "generated_at": "2026-12-29 09:16 UTC",
   "niches_covered": 3,
   "niches_target": 3,
   "ready_count": 3,
-  "suspended_campaigns_count": 1,
+  "suspended_campaigns_count": 2,
   "unknown_runs_count": 0,
   "rolled_back_runs_count": 0,
+  "cost_summary": {
+    "currency": "RUB",
+    "total_cost_rub": "0.54",
+    "turns_count": 6,
+    "known_turns_count": 6,
+    "zero_rub_turns_count": 2,
+    "unknown_cost_turns": 0,
+    "pending_cost_turns": 0,
+    "llm_calls_count": 4
+  },
+  "efficiency_summary": {
+    "manual_actions_total": 1,
+    "epk_confirmations": 1,
+    "epk_rollbacks": 0,
+    "opt_confirmations": 0,
+    "opt_auto_runs": 0,
+    "budget_locks_triggered": 0,
+    "unknown_reconcile_needed": 0,
+    "estimated_minutes_saved": 190,
+    "estimated_hours_saved": 3.2,
+    "is_estimate": true,
+    "estimation_note": "Оценочные ориентиры трудозатрат относительно ручной работы в Директе и Коммандере (не фактический хронометраж).",
+    "breakdown": [
+      {
+        "kind": "epk_sync_confirmed",
+        "label": "Выгрузка ЕПК (SUSPENDED) вместо ручной сборки в Коммандере",
+        "count": 1,
+        "minutes_saved_each": 45,
+        "est_minutes_saved": 45
+      },
+      {
+        "kind": "artifact_semantics",
+        "label": "Подбор семантики и минус-слов (/semantics)",
+        "count": 1,
+        "minutes_saved_each": 30,
+        "est_minutes_saved": 30
+      },
+      {
+        "kind": "artifact_copy",
+        "label": "Тексты объявлений 56/30/81 (/copy)",
+        "count": 1,
+        "minutes_saved_each": 25,
+        "est_minutes_saved": 25
+      },
+      {
+        "kind": "artifact_creatives",
+        "label": "Пакет креативов 1:1 / 16:9 / 3:4 и сценарий видео (/creatives)",
+        "count": 1,
+        "minutes_saved_each": 40,
+        "est_minutes_saved": 40
+      },
+      {
+        "kind": "artifact_audit",
+        "label": "Аудит площадок и запросов с Метрикой (/audit)",
+        "count": 1,
+        "minutes_saved_each": 30,
+        "est_minutes_saved": 30
+      },
+      {
+        "kind": "artifact_dossier",
+        "label": "Сборка досье 3 ниш (/dossier)",
+        "count": 1,
+        "minutes_saved_each": 20,
+        "est_minutes_saved": 20
+      }
+    ]
+  },
   "invariants": {
     "epk_initial_status": "SUSPENDED",
     "budget_increase_lock": true,
