@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from typing import Any
 
 _SLASH_RE = re.compile(
-    r"^\s*/(campaign|launch|copy|semantics|creatives|preset|audit|dossier|analytics)(?:\s+|$)",
+    r"^\s*/(campaign|launch|copy|semantics|creatives|preset|audit|dossier|analytics|daily[-_]?check)(?:\s+|$)",
+    re.IGNORECASE,
+)
+
+_DAILY_CHECK_RE = re.compile(
+    r"(?:daily[\s-]?check|дейли[\s-]?чек|деньг\w*\s+под\s+риск\w*)",
     re.IGNORECASE,
 )
 
@@ -40,12 +45,13 @@ _LAUNCH_RE = re.compile(
 )
 
 _CREATIVES_RE = re.compile(
-    r"(?:креатив\w*|баннер\w*|визуал\w*|картинк\w*|изображен\w*|иллюстрац\w*|постер\w*"
+    r"(?:баннер\w*|визуал\w*|картинк\w*|изображен\w*|иллюстрац\w*|постер\w*"
     r"|видеоскрипт\w*|видеосценари\w*|сториборд\w*|видеоролик\w*"
+    r"|креатив(?:ы|ов|ам|ами|ах|\b)(?!\s+заголов\w*)"
     r"|1\s*:\s*1.*16\s*:\s*9"
     r"|обложк\w*\s+для\s+рся"
     r"|(?:сдела|сгенерир|созда|нарису|подготов|придума|передела|перегенерир)\w*"
-    r".*(?:картинк|изображен|фото(?:графи\w*)?|иллюстрац|постер|макет|визуал|баннер|креатив|видео|ролик))",
+    r".*(?:картинк|изображен|фото(?:графи\w*)?|иллюстрац|постер|макет|визуал|баннер|креатив(?!\w*\s+заголов)|видео|ролик))",
     re.IGNORECASE,
 )
 
@@ -85,7 +91,7 @@ _COPY_RE = re.compile(
 )
 
 _SEMANTICS_RE = re.compile(
-    r"(?:(?:собер|подбер|состав|сгенерир|сделай)\w*"
+    r"(?:(?:собер|подбер|состав|сгенерир|сделай|обнови|пересобер|поправ|исправ|уточн|дополн|добав|убер|исключ)\w*"
     r".*(?:семантик|ключев\w*\s+(?:фраз|слов)|минус-?слов)"
     r"|семантическ\w*\s+ядр"
     r"|кросс-?минусац"
@@ -97,10 +103,18 @@ _SEMANTICS_RE = re.compile(
 _AUDIT_RE = re.compile(
     r"(?:антифрод"
     r"|фрод\w*\s+рся"
-    r"|аудит\w*\s+(?:рся|площадок\s+рся|антифрод)"
+    r"|\bаудит(?:а|у|ом|е|ы|ов|ам|ами|ах)?\b\s+(?:рся|площадок\s+рся|антифрод|и\s+оптимизац)"
     r"|площадк\w*\s+рся.*(?:исключ|отключ|слив|фрод|мусор)"
     r"|выгорани\w*\s+(?:креатив|объявлен)"
-    r"|аудит\w*.*(?:слив\w*\s+бюджет|фрод|минус-?запрос))",
+    r"|перераспредели\w*\s+бюджет"
+    r"|(?:постав\w*|выключ\w*|отключ\w*).*(?:убыточн\w*|неэффективн\w*).*(?:объявлен|кампан|площадк)"
+    r"|план\s+оптимизац"
+    r"|\bаудит(?:а|у|ом|е|ы|ов|ам|ами|ах)?\b.*(?:слив\w*\s+бюджет|фрод|минус-?запрос|оптимизац\w*))",
+    re.IGNORECASE,
+)
+
+_AUDIT_IMPERATIVE_RE = re.compile(
+    r"\b(?:сделай(?:те)?|проведи(?:те)?|предложи(?:те)?|проверь(?:те)?|выполни(?:те)?|запусти(?:те)?|поставь(?:те)?|выключи(?:те)?|отключи(?:те)?|перераспредели(?:те)?)\b",
     re.IGNORECASE,
 )
 
@@ -136,7 +150,19 @@ _FOLLOWUP_RE = re.compile(
     re.IGNORECASE,
 )
 
-_SPECIALIST_AGENTS = frozenset({"copy", "creatives", "semantics", "audit", "launch"})
+_BRIEF_EDIT_RE = re.compile(
+    r"(?:правк\w*\s+по\s+бриф|обнови\w*\s+бриф|измени\w*\s+бриф|убер\w*\s+.*остав\w*)",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_BRIEF_UPDATE_RE = re.compile(
+    r"(?:(?:обнови|измени|поменяй|дополни|исправь|поправь|зафиксируй|уточни)\w*\s+бриф\w*"
+    r"|правк\w*\s+(?:по\s+|в\s+)бриф\w*"
+    r"|новый\s+бриф\s*[:—–-])",
+    re.IGNORECASE,
+)
+
+_SPECIALIST_AGENTS = frozenset({"copy", "creatives", "semantics", "audit", "launch", "campaign_pipeline"})
 _ARTIFACT_PRIORITY = ("launch", "creatives", "copy", "semantics", "audit")
 
 
@@ -203,6 +229,8 @@ def route_task(question: str, history: list[dict[str, Any]] | None = None) -> Ro
         agent_id = slash.group(1).lower()
         if agent_id == "campaign":
             agent_id = "campaign_pipeline"
+        elif agent_id in ("daily-check", "daily_check"):
+            agent_id = "daily_check"
         rest = raw[slash.end():].strip()
         return RouteDecision(
             agent_id=agent_id,
@@ -217,24 +245,37 @@ def route_task(question: str, history: list[dict[str, Any]] | None = None) -> Ro
         return RouteDecision("dossier", "intent:clickise_jury_dossier", False, normalized, False)
     if _PRESET_RE.search(normalized):
         return RouteDecision("preset", "intent:niche_preset_builder", False, normalized, False)
+    if _DAILY_CHECK_RE.search(normalized):
+        return RouteDecision("daily_check", "intent:daily_check_risk_check", False, normalized, False)
     if _CAMPAIGN_PIPELINE_RE.search(normalized):
         return RouteDecision("campaign_pipeline", "intent:campaign_pipeline_1click", False, normalized, False)
     if _LAUNCH_RE.search(normalized):
         return RouteDecision("launch", "intent:launch_preflight_or_export", False, normalized, False)
     if _AUDIT_RE.search(normalized):
+        if (
+            (_ANALYTICS_RESET_RE.search(normalized) or _METRIC_QUESTION_RE.search(normalized))
+            and not _AUDIT_IMPERATIVE_RE.search(normalized)
+        ):
+            return RouteDecision("analytics", "intent:analytics_reporting", False, normalized, False)
         return RouteDecision("audit", "intent:antifraud_audit", False, normalized, False)
+    if _CREATIVES_RE.search(normalized):
+        if (_ANALYTICS_RESET_RE.search(normalized) or _METRIC_QUESTION_RE.search(normalized)) and not _CREATION_VERB_RE.search(normalized):
+            return RouteDecision("analytics", "intent:analytics_reporting", False, normalized, False)
+        return RouteDecision("creatives", "intent:creatives_and_video", False, normalized, False)
     if _COPY_RE.search(normalized):
         if (_ANALYTICS_RESET_RE.search(normalized) or _METRIC_QUESTION_RE.search(normalized)) and not _CREATION_VERB_RE.search(normalized):
             return RouteDecision("analytics", "intent:analytics_reporting", False, normalized, False)
         return RouteDecision("copy", "intent:direct_ad_copy_56_30_81", False, normalized, False)
     if _SEMANTICS_RE.search(normalized):
         return RouteDecision("semantics", "intent:epk_semantics_and_negatives", False, normalized, False)
+    if (
+        _EXPLICIT_BRIEF_UPDATE_RE.search(normalized)
+        and not normalized.endswith("?")
+        and not _NON_FOLLOWUP_META_RE.search(normalized)
+    ):
+        return RouteDecision("brief_update", "intent:brief_update", False, normalized, False)
     if _ANALYTICS_RESET_RE.search(normalized) and not _CREATION_VERB_RE.search(normalized):
         return RouteDecision("analytics", "intent:analytics_reporting", False, normalized, False)
-    if _CREATIVES_RE.search(normalized):
-        if _METRIC_QUESTION_RE.search(normalized) and not _CREATION_VERB_RE.search(normalized):
-            return RouteDecision("analytics", "intent:analytics_reporting", False, normalized, False)
-        return RouteDecision("creatives", "intent:creatives_and_video", False, normalized, False)
     if _ANALYTICS_RESET_RE.search(normalized):
         return RouteDecision("analytics", "intent:analytics_reporting", False, normalized, False)
     if len(normalized) <= 120 and _SMALLTALK_RE.match(normalized):
@@ -256,11 +297,16 @@ def route_task(question: str, history: list[dict[str, Any]] | None = None) -> Ro
             follow_up=True,
         )
 
-    if len(normalized) <= 180 and _FOLLOWUP_RE.search(normalized) and not _NON_FOLLOWUP_META_RE.search(normalized):
+    if (
+        len(normalized) <= 360
+        and (_FOLLOWUP_RE.search(normalized) or _BRIEF_EDIT_RE.search(normalized))
+        and not _NON_FOLLOWUP_META_RE.search(normalized)
+    ):
         last_agent = _last_specialist_agent(history)
         if last_agent in _SPECIALIST_AGENTS:
+            target_agent = "semantics" if last_agent == "campaign_pipeline" else last_agent
             return RouteDecision(
-                agent_id=last_agent,
+                agent_id=target_agent,
                 reason=f"history_followup:{last_agent}",
                 explicit_command=False,
                 cleaned_message=normalized,

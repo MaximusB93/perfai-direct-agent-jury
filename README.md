@@ -1,6 +1,6 @@
 # PerfAI Direct Agent (Standalone Core Package)
 
-Автономное ядро AI-агента PerfAI (AI-директолог для Яндекс.Директа ЕПК API `v501` и Яндекс.Метрики), извлечённое для независимой проверки жюри Clickise.
+Автономное ядро AI-агента PerfAI (AI-директолог для Яндекс.Директа ЕПК API `v501` и Яндекс.Метрики), извлечённое для независимой проверки жюри Clickise (синхронизировано со Stage `main@4fd425ed`, 29.12.2026).
 
 - **0 обязательных зависимостей** (чистый Python 3.11+ stdlib)
 - **0 импортов** основного монорепозитория PerfAI (`portal`, `directpilot_mcp`)
@@ -61,6 +61,8 @@ python -m pytest -v
 | `/preset` | Пресеты 3 ниш (`services`, `ecom`, `b2b`) | `zero_rub` | deterministic (`0 ₽`) |
 | `/launch` | Preflight + план и выгрузка ЕПК `v501` (`SUSPENDED`) | `zero_rub` | deterministic (`0 ₽`) |
 | `/dossier` | Zero-PII отчёт по 3 нишам, расходу API и экономии времени | `zero_rub` | deterministic (`0 ₽`) |
+| `/daily-check` | Ежедневная проверка рисков и отклонений кампаний | `zero_rub` | deterministic (`0 ₽`) |
+| `Обнови бриф` (`brief_update`) | Обновление брифа прямо из чата (бюджет, CPA, гео, УТП, запреты) | `zero_rub` | deterministic (`0 ₽`) |
 | `/copy` | Тексты объявлений `56/30/81`, fact-grounding и модерация | `light` | `z-ai/glm-5.3-flash` |
 | `/creatives` | SVG/PNG баннеры (`1:1`, `16:9`, `3:4`) и видеосценарий `5–10 с` | `light` | `z-ai/glm-5.3-flash` |
 | `/audit` | Аудит площадок/запросов со связкой с Метрикой и антифрод | `light` | `z-ai/glm-5.3-flash` |
@@ -83,18 +85,19 @@ python -m pytest -v
 
 ## Состав репозитория
 
-### Пакет `perfai_direct_agent/` (13 модулей + `knowledge_cards/`)
+### Пакет `perfai_direct_agent/` (14 модулей + `knowledge_cards/`)
 
 - `ports.py` — `@runtime_checkable` `Protocol`-интерфейсы (`LLMTransportPort`, `DirectReadPort`, `DirectWritePort`, `MetrikaReadPort`, `KnowledgeBasePort`, `StoragePort`).
 - `routing.py` — динамическая маршрутизация моделей (`auto`: `0 ₽` / `z-ai/glm-5.3-flash` / `deepseek/deepseek-v4-flash`, плюс `manual_compat` для `anthropic/claude-haiku-5.5`).
-- `router.py` — контекстный детерминированный роутер русских интентов и slash-команд.
+- `router.py` — контекстный детерминированный роутер русских интентов и slash-команд (`/daily-check`, `brief_update`, guard аналитических вопросов).
+- `brief_overrides.py` — хронологический парсер правок брифа из истории чата (бюджет, CPA, гео, УТП/офферы, запрещённые обещания, фирменные цвета).
 - `brief_state.py` — пресеты 3 ниш (`services`, `ecom`, `b2b`), версионирование `v1 → vN` и каскадный `is_stale`.
 - `rag.py` — гибридный zero-DDL поиск по 24 markdown-файлам в `knowledge_cards/` (`20` карточек знаний + `4` плейбука агентов).
 - `creatives.py` — pure-stdlib SVG-рендерер (`1:1`, `16:9`, `3:4`, safe-zone `<= 24.5%`, без `<script>`) и видеосценарий `5–10 с` (`mute_safe`).
 - `png_banner.py` — pure-stdlib генератор RGB PNG для `adimages_add`.
 - `polza_media.py` — адаптер Polza AI (`/api/v1/media`, асинхронный поллинг, SSRF-safe pinned DNS, fallback при отсутствии конфигурации/зависимостей).
 - `senior_prompts.py` — методические чеклисты senior-директолога и аналитика Метрики.
-- `epk_sync.py` — идемпотентный планировщик и исполнитель ЕПК API `v501` (`SUSPENDED`, `clean_sitelink_text`, дедупликация URL быстрых ссылок, замок бюджета, `UNKNOWN`, сверка, откат).
+- `epk_sync.py` — идемпотентный планировщик и исполнитель ЕПК API `v501` (`SUSPENDED`, 35 городов/регионов РФ в маппинге гео, `clean_sitelink_text`, дедупликация URL быстрых ссылок, замок бюджета, `UNKNOWN`, сверка, откат).
 - `audit_join.py` — джойн Директ ↔ Метрика и билдер `tracking_health` (`MEASUREMENT_SUSPECT`).
 - `portfolio_dossier.py` — генератор zero-PII досье 3 ниш (JSON + Markdown) с `cost_summary` и `efficiency_summary`.
 - `mocks.py` — in-memory моки (`MockLLMTransport`, `MockDirectRead`, `MockDirectWrite`, `MockMetrikaRead`, `InMemoryStorage`).

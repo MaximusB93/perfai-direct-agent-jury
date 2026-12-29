@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from .brief_state import NICHE_PRESETS
@@ -47,12 +47,17 @@ def _fmt_rub_str(raw: Any) -> str:
         dec = Decimal(str(raw).strip())
     except (InvalidOperation, ValueError):
         return "0"
-    if not dec.is_finite() or dec < 0:
+    if not dec.is_finite() or dec <= 0:
         return "0"
-    text = format(dec, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text or "0"
+    if dec < Decimal("0.01"):
+        return "<0.01"
+    try:
+        quantized = dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return "0"
+    if quantized == quantized.to_integral_value():
+        return str(int(quantized))
+    return format(quantized, "f")
 
 
 def _nonneg_int(raw: Any) -> int:
@@ -208,7 +213,12 @@ def build_3niche_dossier(
             continue
         nkey = str(item.get("niche") or "").strip().lower()
         if nkey in by_niche:
-            by_niche[nkey].update(item)
+            merged_item = dict(item)
+            if "weekly_budget" in merged_item and "weekly_budget_rub" not in merged_item:
+                merged_item["weekly_budget_rub"] = float(merged_item["weekly_budget"] or by_niche[nkey]["weekly_budget_rub"])
+            if "target_cpa" in merged_item and "target_cpa_rub" not in merged_item:
+                merged_item["target_cpa_rub"] = float(merged_item["target_cpa"] or by_niche[nkey]["target_cpa_rub"])
+            by_niche[nkey].update(merged_item)
             by_niche[nkey]["niche_label"] = NICHE_LABELS_RU[nkey]
             by_niche[nkey]["source"] = "project"
 

@@ -39,6 +39,7 @@ from perfai_direct_agent import (  # noqa: E402
     rollback_epk_v501_sync,
     route_task,
 )
+from perfai_direct_agent.brief_overrides import extract_thread_brief_overrides  # noqa: E402
 from perfai_direct_agent.png_banner import render_branded_png_bytes  # noqa: E402
 
 
@@ -47,6 +48,9 @@ async def run_demo(*, write_examples: bool = False) -> int:
 
     # 1. Context router & smart model routing
     r_launch = route_task("/launch")
+    r_daily = route_task("/daily-check")
+    r_brief = route_task("Обнови бриф: недельный бюджет 40000 ₽")
+    r_retro = route_task("Какая аудитория дала больше конверсий после оптимизации?")
     history = [{"result": {"agent_meta": {"agent_id": "copy"}}}]
     r_follow = route_task("сделай покороче", history)
     m_launch = resolve_smart_model_chain(
@@ -78,6 +82,9 @@ async def run_demo(*, write_examples: bool = False) -> int:
         requested_model=HAIKU_MODEL,
     )
     assert r_launch.agent_id == "launch"
+    assert r_daily.agent_id == "daily_check"
+    assert r_brief.agent_id == "brief_update"
+    assert r_retro.agent_id == "analytics"
     assert r_follow.agent_id == "copy" and r_follow.follow_up is True
     assert m_launch.tier == "zero_rub" and m_launch.primary is None
     assert m_copy.tier == "light" and m_sem.tier == "strong"
@@ -85,13 +92,16 @@ async def run_demo(*, write_examples: bool = False) -> int:
     print(
         "[1/7] Router & models OK: "
         f"/launch -> {m_launch.tier} (0 RUB), "
+        f"/daily-check -> {r_daily.agent_id}, "
+        f"brief -> {r_brief.agent_id}, "
+        f"retro -> {r_retro.agent_id}, "
         f"copy -> {m_copy.primary}, "
         f"semantics -> {m_sem.primary}, "
         f"haiku -> {m_haiku.selection_mode} ({m_haiku.primary}), "
         f"follow-up -> {r_follow.agent_id}"
     )
 
-    # 2. Brief versioning & cascading is_stale
+    # 2. Brief versioning, thread-level brief overrides & cascading is_stale
     brief_v1 = {
         "name": "КлиматМастер — демо",
         "niche": "services",
@@ -104,12 +114,30 @@ async def run_demo(*, write_examples: bool = False) -> int:
     ver_history = [
         {"result": {"agent_artifacts": {"copy": {"brief_version": 1, "built_from_brief_hash": hash_v1}}}}
     ]
-    brief_v2 = {**brief_v1, "offers": ["Монтаж сплит-систем за 1 день", "Гарантия 3 года"]}
+    overrides = extract_thread_brief_overrides(
+        history=[],
+        current_message=(
+            "Обнови бриф: недельный бюджет 35000 ₽, гео: Москва и МО, "
+            "УТП — монтаж за 1 день, запрещено обещать бесплатно навсегда"
+        ),
+    )
+    assert overrides["weekly_budget"] == 35000
+    assert overrides["geo"] == "Москва и МО"
+    assert "монтаж за 1 день" in overrides["offers"]
+    assert "бесплатно навсегда" in overrides["forbidden_claims"]
+    brief_v2 = {
+        **brief_v1,
+        "weekly_budget": overrides["weekly_budget"],
+        "geo": overrides["geo"],
+        "offers": [*brief_v1["offers"], "Гарантия 3 года"],
+        "forbidden_claims": overrides["forbidden_claims"],
+    }
     ver = resolve_brief_versioning(ver_history, brief_v2)
     assert ver["brief_version"] == 2 and ver["is_stale"] is True and ver["stale_artifacts"] == ["copy"]
     print(
-        "[2/7] Brief versioning OK: "
-        f"v1 -> v{ver['brief_version']}, is_stale={ver['is_stale']}, stale={ver['stale_artifacts']}"
+        "[2/7] Brief versioning & overrides OK: "
+        f"v1 -> v{ver['brief_version']}, budget={brief_v2['weekly_budget']} RUB, "
+        f"geo={brief_v2['geo']}, is_stale={ver['is_stale']}, stale={ver['stale_artifacts']}"
     )
 
     # 3. Hybrid RAG over 24 markdown knowledge cards & playbooks

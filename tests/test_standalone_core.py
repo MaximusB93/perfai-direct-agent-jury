@@ -274,3 +274,92 @@ def test_top5_standalone_enhancements():
     )
     assert res["dossier"]["suspended_campaigns_count"] == 2
     assert {r["name"] for r in res["dossier"]["niches"]} == {"Проект Услуги", "Проект E-com", "Проект B2B"}
+
+
+def test_wave2_brief_overrides_router_geo_and_dossier_rounding():
+    from perfai_direct_agent.brief_overrides import extract_thread_brief_overrides
+    from perfai_direct_agent.epk_sync import _resolve_region_ids
+    from perfai_direct_agent.portfolio_dossier import _fmt_rub_str
+
+    # Thread-level brief overrides: budget, CPA (ignores question), geo, UTP/offers, forbidden, colors
+    overrides = extract_thread_brief_overrides(
+        history=[{"message": "Убери СПб, оставь только Казань. Цвета #112233 и #AABBCC."}],
+        current_message=(
+            "Обнови бриф: недельный бюджет 75000 ₽, целевой CPA 3500 ₽, "
+            "УТП — доставка за 2 часа, запрещено обещать бесплатно навсегда. "
+            "Почему CPA вырос до 5000?"
+        ),
+    )
+    assert overrides["weekly_budget"] == 75000
+    assert overrides["total_budget"] == 300000
+    assert overrides["target_cpa"] == 3500
+    assert overrides["geo"] == "Казань"
+    assert "доставка за 2 часа" in overrides["offers"]
+    assert "бесплатно навсегда" in overrides["forbidden_claims"]
+    assert overrides["brand_colors"] == ["#112233", "#AABBCC"]
+
+    geo_overrides = extract_thread_brief_overrides(history=[], current_message="Гео: Москва и МО")
+    assert geo_overrides["geo"] == "Москва и МО"
+
+    quoted_overrides = extract_thread_brief_overrides(
+        history=[], current_message='Добавь оффер «Монтаж за 1 день»'
+    )
+    assert "Монтаж за 1 день" in quoted_overrides["offers"]
+
+    # Router Wave 2A/2B/2C intents and guards
+    daily = route_task("/daily-check")
+    assert daily.agent_id == "daily_check" and daily.explicit_command is True
+    assert (
+        route_task("Обнови бриф: недельный бюджет 75000 ₽, УТП — доставка за 2 часа").agent_id
+        == "brief_update"
+    )
+    assert (
+        route_task("Какая аудитория дала больше конверсий после оптимизации?").agent_id
+        == "analytics"
+    )
+    assert route_task("Проведи аудит и оптимизацию площадок РСЯ").agent_id == "audit"
+
+    # Expanded Russian geo region resolution + clean EMPTY_AD_GROUP_SKIPPED wording
+    assert _resolve_region_ids("Москва и МО") == [1]
+    assert _resolve_region_ids("только Москва") == [213]
+    assert _resolve_region_ids("Казань") == [43]
+    assert _resolve_region_ids("Екатеринбург и Уфа") == [54, 172]
+    assert _resolve_region_ids("") == [225]
+
+    plan = build_epk_v501_plan(
+        account_id="acc-wave2",
+        project_name="Demo Wave2",
+        landing_url="https://demo-real.ru/",
+        brief_version=1,
+        brief_hash="hw2",
+        semantics={
+            "campaigns": [
+                {
+                    "name": "ЕПК РСЯ | Demo",
+                    "placements": ["RSYA"],
+                    "ad_groups": [{"name": "Retargeting", "intent": "retargeting"}],
+                }
+            ]
+        },
+        copy_payload={"ads": [{"title1": "Заголовок", "title2": "Подзаголовок", "body": "Описание."}]},
+        weekly_budget=25000,
+        target_cpa=2000,
+        geo="Москва",
+    )
+    empty_warnings = [w for w in plan["warnings"] if w["code"] == "EMPTY_AD_GROUP_SKIPPED"]
+    assert empty_warnings and "TODO:" not in empty_warnings[0]["message"]
+
+    # Dossier currency rounding and weekly_budget/target_cpa alias merge
+    assert _fmt_rub_str("7.934") == "7.93"
+    assert _fmt_rub_str("0.004") == "<0.01"
+    assert _fmt_rub_str("10.00") == "10"
+    assert _fmt_rub_str("-1") == "0"
+
+    dossier = build_3niche_dossier(
+        entries=[{"niche": "ecom", "name": "Магазин X", "weekly_budget": 45000, "target_cpa": 1500}],
+        cost_summary={"total_cost_rub": "7.934"},
+    )
+    assert dossier["dossier"]["cost_summary"]["total_cost_rub"] == "7.93"
+    ecom_entry = next(r for r in dossier["dossier"]["niches"] if r["niche"] == "ecom")
+    assert ecom_entry["weekly_budget_rub"] == 45000.0
+    assert ecom_entry["target_cpa_rub"] == 1500.0

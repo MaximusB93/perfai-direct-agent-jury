@@ -94,15 +94,81 @@ def _resolve_campaign_channel(camp: dict[str, Any]) -> str:
     return "search"
 
 
+_RU_REGION_PATTERNS: tuple[tuple[str, int], ...] = (
+    ("москв", 1),
+    ("московск", 1),
+    ("спб", 2),
+    ("санкт-петербург", 2),
+    ("питер", 2),
+    ("казан", 43),
+    ("екатеринбург", 54),
+    ("екб", 54),
+    ("новосибирск", 65),
+    ("нск", 65),
+    ("нижний новгород", 47),
+    ("нижн", 47),
+    ("краснодар", 35),
+    ("самар", 51),
+    ("ростов-на-дону", 39),
+    ("ростов", 39),
+    ("уфа", 172),
+    ("уфе", 172),
+    ("уфу", 172),
+    ("красноярск", 62),
+    ("воронеж", 193),
+    ("перм", 50),
+    ("волгоград", 38),
+    ("челябинск", 56),
+    ("омск", 66),
+    ("тюмен", 55),
+    ("сочи", 239),
+    ("калининград", 22),
+    ("владивосток", 75),
+    ("саратов", 194),
+    ("тольятти", 240),
+    ("ижевск", 44),
+    ("барнаул", 197),
+    ("иркутск", 63),
+    ("хабаровск", 76),
+    ("ярославл", 16),
+)
+
+
 def _resolve_region_ids(geo: str) -> list[int]:
     """Map Russian geo labels to Yandex Direct RegionIds (fallback 225 = Russia)."""
-    low = str(geo or "").lower()
-    regions: list[int] = []
-    if "москв" in low or "мо " in low or low.endswith(" мо"):
-        regions.append(1)
-    if "спб" in low or "санкт-петербург" in low or "питер" in low:
-        regions.append(2)
-    return regions or [225]
+    low = str(geo or "").lower().strip()
+    if not low:
+        return [225]
+    found: list[tuple[int, int]] = []
+    seen_ids: set[int] = set()
+    # Explicit Moscow city-only phrasing vs Moscow & MO
+    if "только москв" in low or "г. москв" in low:
+        if not re.search(r"\bмо\b", low) and "област" not in low:
+            pos = low.find("москв")
+            found.append((pos, 213))
+            seen_ids.add(213)
+    for token, region_id in _RU_REGION_PATTERNS:
+        if region_id in seen_ids:
+            continue
+        if token == "москв" and 213 in seen_ids:
+            continue
+        if token == "нижн" and "новгород" not in low:
+            continue
+        if token in {"уфа", "уфе", "уфу", "нск", "екб", "спб"}:
+            match = re.search(rf"\b{re.escape(token)}\b", low)
+            pos = match.start() if match else -1
+        else:
+            pos = low.find(token)
+        if pos >= 0:
+            found.append((pos, region_id))
+            seen_ids.add(region_id)
+    if 1 not in seen_ids and 213 not in seen_ids and (mo_match := re.search(r"\bмо\b", low)):
+        found.append((mo_match.start(), 1))
+        seen_ids.add(1)
+    if found:
+        found.sort(key=lambda pair: pair[0])
+        return [rid for _, rid in found]
+    return [225]
 
 
 def _is_placeholder_url(url: str) -> bool:
@@ -444,7 +510,7 @@ def build_epk_v501_plan(
                     "code": "EMPTY_AD_GROUP_SKIPPED",
                     "message": (
                         f"Группа «{gname}» пропущена: нет ключевых фраз и не привязано условие ретаргетинга "
-                        "(TODO: задайте RetargetingListId в Директе перед запуском)."
+                        "(задайте сегмент ретаргетинга в Яндекс Директе перед запуском)."
                     ),
                 })
                 continue

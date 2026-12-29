@@ -12,7 +12,8 @@ Standalone, zero-dependency core extracted from PerfAI for independent Clickise 
 
 - `perfai_direct_agent/ports.py` — `@runtime_checkable` `Protocol` interfaces (`LLMTransportPort`, `DirectReadPort`, `DirectWritePort`, `MetrikaReadPort`, `KnowledgeBasePort`, `StoragePort`).
 - `perfai_direct_agent/routing.py` — dynamic model routing (`auto` and manual override including `anthropic/claude-haiku-5.5` schema-safe compat).
-- `perfai_direct_agent/router.py` — deterministic Russian intent and slash-command router (`/launch`, `/creatives`, `/preset`, `/copy`, `/semantics`, `/audit`, `/analytics`).
+- `perfai_direct_agent/router.py` — deterministic Russian intent and slash-command router (`/launch`, `/creatives`, `/preset`, `/copy`, `/semantics`, `/audit`, `/analytics`, `/daily-check`, `brief_update`).
+- `perfai_direct_agent/brief_overrides.py` — chronological thread-level brief override extractor (budget, CPA, geo, offers/UTP, forbidden claims, brand colors).
 - `perfai_direct_agent/creatives.py` — pure-stdlib SVG banner renderer (`1:1`, `16:9`, `3:4`, safe-zone `<= 24.5%`, zero scripts) and `mute_safe` video storyboard.
 - `perfai_direct_agent/png_banner.py` — pure-stdlib RGB PNG banner encoder for `adimages.add`.
 - `perfai_direct_agent/polza_media.py` — optional Polza AI raster/MP4 adapter (`httpx`, SSRF-safe pinned DNS, graceful fallback when unconfigured).
